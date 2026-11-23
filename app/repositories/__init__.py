@@ -1,0 +1,18 @@
+"""Domain-focused persistence classes; they flush but never commit (the caller owns the UoW)."""
+
+from app.repositories.audit_log_repository import AuditLogRepository, compute_payload_sha256
+from app.repositories.facility_repository import (
+    FacilityRepository,
+    compute_facility_canonical_key,
+)
+from app.repositories.study_repository import StudyRepository
+from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
+
+__all__ = [
+    "AuditLogRepository",
+    "FacilityRepository",
+    "StudyRepository",
+    "SyntheticPatientRepository",
+    "compute_facility_canonical_key",
+    "compute_payload_sha256",
+]

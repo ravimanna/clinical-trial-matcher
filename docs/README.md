@@ -1,0 +1,274 @@
+# Clinical Trial Eligibility & Site Matching Agent
+
+Matches patients to recruiting clinical trials and nearby hospital sites, and matches trials back to a ranked patient cohort. Every AI recommendation cites the protocol clause it relies on, flags missing pre-screen labs, waits for a human sign-off, and is written to a tamper-evident audit ledger.
+
+The system runs only on public **ClinicalTrials.gov v2** data and **synthetic FHIR-aligned patient profiles**. It contains no real patient data (PHI or PII).
+
+> **Status:** Phases 0–1 are complete. Phase 2 is in progress: the synthetic patient registry and deterministic pre-filter are built, while LLM reasoning and the eligibility API are next. See [Roadmap](#roadmap).
+
+---
+
+## Two workflows
+
+| Workflow | Direction | Who uses it |
+|---|---|---|
+| **Point-of-care matching** | Patient → top K trials + nearest recruiting sites | Clinical coordinators, treating physicians, patient navigators |
+| **Sponsor cohort screening** | NCT ID → ranked patient cohort | Clinical trial recruiters filling enrollment targets |
+
+Both workflows go through the same steps:
+
+1. **Hard filters:** recruiting status, age bounds and biological sex, evaluated in SQL and pure Python before any LLM call.
+2. **Ranking:** pgvector similarity ranks the trials that pass the filters.
+3. **Clause-level reasoning:** structured Pydantic v2 LLM output with citations.
+4. **Human sign-off:** a mandatory human-in-the-loop (HITL) step.
+5. **Audit:** an append-only audit entry is written in the same transaction.
+
+---
+
+## Architecture
+
+![High-level architecture](architecture.svg)
+
+A higher-resolution raster version is in [architecture.png](architecture.png).
+
+### Why this architecture?
+
+- **A deterministic pre-filter before the LLM, not LLM-only screening.** Sending every (patient, trial) pair to an LLM is slow and expensive, and the model can get simple facts wrong, such as an age bound. Deterministic SQL and Python rules for recruiting status, age and sex remove these mismatches in milliseconds at zero token cost. pgvector then ranks the trials that remain, and the LLM reads only those trials' free-text criteria. Trial data stays current because it's re-ingested from ClinicalTrials.gov, not built into a model.
+- **`POTENTIALLY_ELIGIBLE` coercion** *(planned, US-2.3)*. A missing baseline result, such as LVEF or PD-L1, is not evidence of eligibility. A model validator will set the final verdict from the clause results: any `VIOLATED` clause makes it `INELIGIBLE`. Otherwise, any unknown clause or missing-data flag makes it `POTENTIALLY_ELIGIBLE`. A patient is therefore never referred as `ELIGIBLE` on incomplete workup, and the assessment lists the tests to order. Clause citations and the human reviewer are there to catch clauses the model marks satisfied by mistake.
+- **SHA-256 audit entries in the same transaction.** Each audited change writes an append-only entry in the same database transaction as the change itself. A committed change therefore always has its audit entry, and a rolled-back change never leaves one behind. Each read recomputes the digest of the stored snapshot, so a snapshot edited without updating its digest shows up as `integrity_verified: false`. This detects careless or accidental edits, not deliberate tampering: someone with write access could rewrite both the snapshot and the digest. Full tamper-evidence would need hash-chaining, a signing key kept outside the database, or database grants that block UPDATE and DELETE on `audit_logs`.
+
+The codebase follows Clean Architecture. Imports only point downward, and a test enforces this:
+
+```
+routers → services → {repositories, clients} → {models, schemas, core}
+```
+
+| Layer | Path | Responsibility |
+|---|---|---|
+| Composition root | `app/main.py` | `create_app()`, lifespan, middleware, error handlers and router wiring. No business logic. |
+| Core | `app/core/` | Settings, async engine and session, DI factories, exception hierarchy, JSON logging, ASGI middleware, RFC 7807 handlers |
+| Routers | `app/routers/` | Thin HTTP controllers that validate input, call one service and return a DTO |
+| Services | `app/services/` | Business workflows and pure domain helpers (eligibility pre-filter, synthetic profile builder) |
+| Repositories | `app/repositories/` | Domain queries and upserts. They call `flush()` only and never commit. |
+| Clients | `app/clients/` | Typed async integrations that normalize upstream payloads immediately |
+| Models / Schemas | `app/models/`, `app/schemas/` | SQLAlchemy 2.0 entities and Pydantic v2 DTOs and transfer records |
+| Agents | `app/agents/` | LangGraph graph, checkpointer and HITL interrupt (Phase 4) |
+| Evals | `evals/` | Unit, integration, architecture-guardrail and AI evaluation tests |
+
+Engineering rules for contributors are in [CLAUDE.md](../CLAUDE.md).
+
+---
+
+## Tech stack
+
+- **Python 3.11+**, **FastAPI**, **Pydantic v2**, **pydantic-settings**
+- **PostgreSQL 16 + pgvector**, **SQLAlchemy 2.0 (async, asyncpg)**, **Alembic**
+- **httpx** for upstream calls, with bounded exponential-backoff retries
+- **LangGraph** with `AsyncPostgresSaver` for the HITL workflow and Co-Pilot (planned)
+- **FastMCP** to expose trial search as MCP tools (planned)
+- **Streamlit** reviewer UI (planned)
+- **pytest**, **ruff**, **pyright**
+
+---
+
+## Getting started
+
+### Prerequisites
+
+- Python 3.11+
+- Docker, for the PostgreSQL + pgvector container
+
+### 1. Install
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+### 2. Configure
+
+```bash
+cp .env.example .env
+```
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_NAME` | `clinical-trial-matcher` | Service name in logs and OpenAPI |
+| `ENVIRONMENT` | `local` | `local` or `test`. Under `test` the engine uses `NullPool`. |
+| `DEBUG` | `false` | Sets log verbosity. It never enables HTML tracebacks. |
+| `DATABASE_URL` | `postgresql+asyncpg://postgres:…@localhost:5432/app_db` | Async database URL |
+| `HTTP_TIMEOUT_SECONDS` | `10.0` | Timeout for outbound HTTP calls |
+| `CTGOV_BASE_URL` | `https://clinicaltrials.gov/api/v2` | ClinicalTrials.gov API base URL |
+
+`.env` is git-ignored. Never commit it.
+
+### 3. Start the database and run migrations
+
+```bash
+docker compose up -d          # pgvector/pgvector:pg16, waits for pg_isready
+alembic upgrade head          # enables the vector extension and creates all tables
+```
+
+### 4. Run the API
+
+```bash
+uvicorn app.main:app --reload
+```
+
+- Health check: <http://localhost:8000/health>
+- Interactive docs: <http://localhost:8000/docs>
+
+### 5. Load data
+
+Ingest recruiting trials from ClinicalTrials.gov:
+
+```bash
+curl -X POST localhost:8000/api/v1/studies/ingest \
+  -H 'Content-Type: application/json' \
+  -d '{"condition": "non-small cell lung cancer", "page_size": 20}'
+```
+
+Seed the hand-written core scenarios (`SYNTH-PT-001..010`). This is safe to repeat:
+
+```bash
+curl -X POST localhost:8000/api/v1/patients/seed \
+  -H 'Content-Type: application/json' \
+  --data @app/data/synthetic_core_scenarios.json
+```
+
+Generate more synthetic patients. This is **not idempotent**: each call creates new IDs. Pass `seed` to reproduce a batch.
+
+```bash
+curl -X POST localhost:8000/api/v1/patients/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"scenario": "nsclc", "count": 25, "seed": 42, "missing_workup_rate": 0.2, "comorbidity_rate": 0.1}'
+```
+
+The `scenario` value can be `nsclc`, `breast`, `prostate`, `colorectal`, `ovarian`, `aml` or `mixed`.
+
+---
+
+## API reference
+
+All resource endpoints are under `/api/v1`. `/health` is not versioned.
+
+### Available now
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Liveness check |
+| `POST` | `/api/v1/studies/ingest` | Fetch, normalize and upsert studies by NCT ID. Returns `fetched`, `created`, `updated` and `nct_ids`. |
+| `GET` | `/api/v1/studies` | Paginated study catalog |
+| `GET` | `/api/v1/studies/{nct_id}` | Study detail with its canonical facilities |
+| `GET` | `/api/v1/facilities` | Paginated facility directory, with optional `state` and `city` filters |
+| `POST` | `/api/v1/patients/seed` | Idempotent upsert of 1–100 synthetic patients |
+| `POST` | `/api/v1/patients/generate` | Build and seed patients from a scenario template |
+| `GET` | `/api/v1/patients` | Paginated synthetic patient directory |
+| `GET` | `/api/v1/patients/{patient_id}` | Full synthetic patient profile |
+| `GET` | `/api/v1/audit-logs` | Paginated audit trail, filterable by `entity_type`, `entity_id` and `action`. Each row includes `integrity_verified`. |
+
+### Planned
+
+| Method | Path | Story |
+|---|---|---|
+| `POST` | `/api/v1/eligibility/evaluate` | US-2.4: pre-filter and LLM evaluation for a (patient, trial) pair |
+| `GET` | `/api/v1/eligibility/matches` | US-2.4: paginated match assessments |
+| `POST` | `/api/v1/matches/screen-cohort` | US-3.3: rank patients for one trial |
+| `POST` | `/api/v1/matches/review` | US-4.2: resume the HITL gate with a signed determination |
+
+### Conventions
+
+- **Pagination:** use `limit` (1–100, default 20) and `offset` (≥ 0). Responses have the shape `{items, total, limit, offset}`, ordered deterministically with a unique tie-breaker.
+- **Errors:** every 4xx and 5xx response is an RFC 7807 `ProblemDetails` object with `type`, `title`, `status`, `error_code`, `detail` and `request_id`. Validation errors never echo submitted values.
+- **Correlation:** send `X-Request-ID` (`^[A-Za-z0-9._-]{1,128}$`) or let the server generate one. It is returned in the response and included in every log line.
+- **Actor attribution:** send `X-Actor-ID` and `X-Actor-Role` on write endpoints. If you leave them out, the defaults are `system` with `INGESTION_SERVICE` or `SEED_SERVICE`.
+
+---
+
+## Compliance and safety design
+
+| Control | How it works |
+|---|---|
+| **Zero PHI** | Patients must match `SYNTH-PT-*`, and the seed schema uses `extra="forbid"`, so stray identifier fields are rejected. |
+| **PII scrubbing** *(planned, US-5.1)* | SSNs, phone numbers, emails and MRNs are redacted from free text before any LLM call. Lab values such as `eGFR 68.5` are kept. |
+| **No false-positive eligibility** *(planned, US-2.3)* | A model validator will force any `VIOLATED` clause to `INELIGIBLE`, and any missing lab to `POTENTIALLY_ELIGIBLE`. |
+| **Mandatory human sign-off** *(planned, US-4.2)* | The LangGraph `interrupt()` will hold each recommendation until a reviewer resumes it with `reviewer_id`, `approved` and `reason_for_change`. |
+| **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and its SHA-256 digest. The repository has no update or delete methods, and a guardrail test checks this. |
+| **Integrity check** | Read endpoints reload each row from the database and recompute its digest, so a snapshot edited without updating its digest is flagged. A row whose snapshot and digest were both rewritten still passes. See [Why this architecture?](#why-this-architecture) for what full tamper-evidence would need. |
+| **Privacy-safe logging** | Logs are single-line JSON with IDs, verdicts and latency only. No payload values are logged. |
+
+Audit events: `STUDY_INGESTED` and `PATIENT_SEEDED` are recorded today. `MATCH_EVALUATED`, `COHORT_SCREENING` and `HUMAN_IN_THE_LOOP_SIGNOFF` are planned.
+
+The ledger is *inspired by* 21 CFR Part 11 to show the design pattern. This project is a portfolio and reference implementation. It is not a validated system and must not be used for real clinical decisions.
+
+---
+
+## Data model
+
+| Table | Purpose |
+|---|---|
+| `studies` | One row per NCT ID: normalized eligibility (sex, age in years), raw criteria text, and `criteria_embedding` as `Vector(1536)` |
+| `facilities` | Canonical hospitals, deduplicated by a SHA-256 key over normalized name, city, state and country. Missing coordinates are backfilled. |
+| `study_facilities` | Many-to-many link with per-study recruitment status and local contact |
+| `synthetic_patients` | Synthetic FHIR-aligned profiles with JSONB conditions, biomarkers, labs and medications |
+| `audit_logs` | Append-only ledger with `payload_sha256` |
+| `trial_matches` *(planned)* | One assessment per (patient, study) |
+
+Migrations are in `alembic/versions/` (`0001_enable_pgvector`, `0002_studies_mdm_and_audit`, `0003_synthetic_patients`).
+
+---
+
+## Testing and quality gates
+
+```bash
+ruff check . && ruff format --check .
+pyright
+pytest
+alembic check                 # confirms there is no drift between models and migrations
+```
+
+- **Isolated database:** tests run against a disposable `<db>_test` database, which is recreated and migrated once per session. Set `TEST_DATABASE_URL` to override it; names that don't end in `_test` are refused.
+- **Per-test rollback:** each test runs inside an outer transaction that is rolled back afterward.
+- **No live network:** ClinicalTrials.gov and the LLM are faked at the transport layer with `httpx.MockTransport`, and retry delays are set to zero.
+- **Architecture guardrails:** `evals/test_architecture_guardrails.py` checks that imports only point downward (with an AST scan), that every route uses a single DB session, that every model module is registered, that constraint names are deterministic, and that log `extra` keys don't collide with `LogRecord` attributes. Each guardrail has a negative control that proves it can fail. `evals/test_audit_log_repository.py` checks that the audit repository stays append-only.
+
+---
+
+## Roadmap
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Clean Architecture scaffold, RFC 7807 errors, JSON logging, Postgres + pgvector, Alembic | ✅ Done |
+| 1 | ClinicalTrials.gov v2 client, idempotent ingest, facility MDM, catalog APIs, audit ledger and integrity API | ✅ Done |
+| 2 | Synthetic patient registry ✅, deterministic pre-filter ✅, structured LLM reasoning, eligibility API | 🔄 In progress |
+| 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening | Planned |
+| 4 | LangGraph HITL workflow, multi-turn Co-Pilot, MCP tool server | Planned |
+| 5 | PII scrubber, two-pane Streamlit UI, GitHub Actions CI, Docker and AWS ECS/Fargate deployment, demo video | Planned |
+
+The user stories and acceptance criteria are in [user-stories.md](user-stories.md).
+
+---
+
+## Project layout
+
+```text
+clinical-trial-matcher/
+├── alembic/                  # Async migrations
+├── app/
+│   ├── main.py               # Composition root
+│   ├── core/                 # Config, DB, DI, exceptions, logging, middleware, error handlers
+│   ├── models/               # SQLAlchemy 2.0 entities
+│   ├── schemas/              # Pydantic v2 DTOs and transfer records
+│   ├── repositories/         # Domain persistence
+│   ├── clients/              # External API clients
+│   ├── services/             # Workflows and pure domain helpers
+│   ├── agents/               # LangGraph (Phase 4)
+│   ├── routers/              # Thin APIRouters
+│   └── data/                 # Synthetic scenario fixtures
+├── docs/                     # README, architecture diagram, user stories
+├── evals/                    # Test suite
+├── ui/                       # Streamlit reviewer UI (Phase 5)
+├── docker-compose.yml
+└── pyproject.toml
+```

@@ -1,0 +1,273 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1189" width="1440" height="1189" role="img" aria-labelledby="t">
+<title id="t">Clinical Trial Eligibility &amp; Site Matching Agent: high-level architecture</title>
+<style>
+svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#eaf0f4;--group-line:#c9d3dc;
+--node:#f8fafb;--node-line:#7c8a97;--edge:#4d5a66;--gate:#b35f18;--gate-soft:#fcefe2;--ext:#7a3e6e;--ext-soft:#f6e8f2;
+  --font-display:"IBM Plex Sans Condensed","Arial Narrow",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
+  --font-body:"IBM Plex Sans",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
+  --font-mono:"IBM Plex Mono","SF Mono",Menlo,Consolas,monospace; }
+@media (prefers-color-scheme: dark) { svg { --bg:#10161c;--ink:#e3e9ef;--muted:#95a3b0;--group:#172029;--group-hdr:#1d2933;--group-line:#33414e;
+--node:#1f2a35;--node-line:#8293a2;--edge:#a9b6c2;--gate:#e89a54;--gate-soft:#3a2817;--ext:#d690c7;--ext-soft:#351c30; } }
+.bg { fill: var(--bg); }
+.h1 { font-family: var(--font-display); font-size: 26px; font-weight: 700; fill: var(--ink); }
+.sub { font-family: var(--font-body); font-size: 13px; fill: var(--muted); }
+.g-box { fill: var(--group); stroke: var(--group-line); stroke-width: 1; }
+.g-hdr { fill: var(--group-hdr); }
+.g-title { paint-order: stroke; stroke: var(--group-hdr); stroke-width: 8px; stroke-linejoin: round; font-family: var(--font-body); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; fill: var(--muted); dominant-baseline: central; }
+.n { fill: var(--node); stroke: var(--node-line); stroke-width: 1.3; }
+.n.helper { stroke-dasharray: 4 3; }
+.n.gate { fill: var(--gate-soft); stroke: var(--gate); stroke-width: 1.6; }
+.n.ext { fill: var(--ext-soft); stroke: var(--ext); }
+.nt { font-family: var(--font-body); font-size: 13px; font-weight: 600; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
+.nt.code { font-family: var(--font-mono); font-size: 12px; font-weight: 500; }
+.ns { font-family: var(--font-mono); font-size: 10.5px; fill: var(--muted); text-anchor: middle; dominant-baseline: central; }
+.gate-t { fill: var(--gate); }
+.note { font-family: var(--font-body); font-size: 11px; fill: var(--muted); dominant-baseline: central; }
+.lg { font-family: var(--font-body); font-size: 12px; fill: var(--muted); dominant-baseline: central; }
+.e { fill: none; stroke: var(--edge); stroke-width: 1.4; }
+.e.gate { stroke: var(--gate); }
+.mk { fill: var(--edge); }
+.mk.gate { fill: var(--gate); }
+</style>
+<rect class="bg" x="0" y="0" width="1440" height="1189"/>
+<text class="h1" x="24" y="38">Clinical Trial Eligibility &amp; Site Matching Agent</text>
+<text class="sub" x="24" y="62">High-level architecture. Dependencies point downward: routers → services → repositories and clients → PostgreSQL and external APIs.</text>
+<g transform="translate(0 64)">
+    
+    <defs>
+      <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
+      <marker id="arw-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk gate"/></marker>
+    </defs>
+
+    <!-- ===== Groups ===== -->
+    <g>
+      <rect class="g-box" x="20" y="20" width="1080" height="110" rx="6"/>
+      <path class="g-hdr" d="M26 20H1094a6 6 0 0 1 6 6V46H20V26a6 6 0 0 1 6-6z"/>
+
+      <rect class="g-box" x="20" y="170" width="680" height="186" rx="6"/>
+      <path class="g-hdr" d="M26 170H694a6 6 0 0 1 6 6V196H20V176a6 6 0 0 1 6-6z"/>
+
+      <rect class="g-box" x="740" y="170" width="360" height="186" rx="6"/>
+      <path class="g-hdr" d="M746 170H1094a6 6 0 0 1 6 6V196H740V176a6 6 0 0 1 6-6z"/>
+
+      <rect class="g-box" x="20" y="396" width="1080" height="170" rx="6"/>
+      <path class="g-hdr" d="M26 396H1094a6 6 0 0 1 6 6V422H20V402a6 6 0 0 1 6-6z"/>
+
+      <rect class="g-box" x="140" y="600" width="960" height="140" rx="6"/>
+      <path class="g-hdr" d="M146 600H1094a6 6 0 0 1 6 6V626H140V606a6 6 0 0 1 6-6z"/>
+
+      <rect class="g-box" x="20" y="780" width="1080" height="110" rx="6"/>
+      <path class="g-hdr" d="M26 780H1094a6 6 0 0 1 6 6V806H20V786a6 6 0 0 1 6-6z"/>
+
+      <rect class="g-box" x="20" y="915" width="1080" height="130" rx="6"/>
+      <path class="g-hdr" d="M26 915H1094a6 6 0 0 1 6 6V941H20V921a6 6 0 0 1 6-6z"/>
+
+      <rect class="g-box" x="1160" y="700" width="260" height="190" rx="6"/>
+      <path class="g-hdr" d="M1166 700H1414a6 6 0 0 1 6 6V726H1160V706a6 6 0 0 1 6-6z"/>
+    </g>
+
+    <!-- ===== Edges ===== -->
+    <g>
+      <path class="e" d="M190 110V208" marker-end="url(#arw)"/>
+      <path class="e" d="M510 110V208" marker-end="url(#arw)"/>
+      <path class="e" d="M920 110V208" marker-end="url(#arw)"/>
+      <path class="e" d="M360 256V288" marker-end="url(#arw)"/>
+      <path class="e" d="M360 336V394" marker-end="url(#arw)"/>
+      <path class="e" d="M920 290V394" marker-end="url(#arw)"/>
+      <!-- services invoke the graph -->
+      <path class="e" d="M620 566V598" marker-end="url(#arw)"/>
+      <!-- services use repositories & clients directly -->
+      <path class="e" d="M80 566V778" marker-end="url(#arw)"/>
+      <text class="note" transform="translate(98 672) rotate(-90)" text-anchor="middle">direct reads, writes &amp; ingestion</text>
+      <!-- agent nodes use repositories & clients -->
+      <path class="e" d="M535 740V778" marker-end="url(#arw)"/>
+      <!-- agent checkpointing -->
+      <path class="e gate" d="M615 744V902H730V952" marker-start="url(#arw-g)" marker-end="url(#arw-g)"/>
+      <text class="note" x="624" y="762">checkpoint / resume</text>
+      <!-- repositories to tables -->
+      <path class="e" d="M140 866V952" marker-end="url(#arw)"/>
+      <path class="e" d="M321 866V952" marker-end="url(#arw)"/>
+      <path class="e gate" d="M495 866V952" marker-end="url(#arw-g)"/>
+      <!-- clients to external APIs -->
+      <path class="e" d="M750 818V760H1178" marker-end="url(#arw)"/>
+      <path class="e" d="M1080 843H1178" marker-end="url(#arw)"/>
+      <!-- agent chain -->
+      <path class="e" d="M290 670H308" marker-end="url(#arw)"/>
+      <path class="e" d="M440 670H458" marker-end="url(#arw)"/>
+      <path class="e" d="M610 670H628" marker-end="url(#arw)"/>
+      <path class="e gate" d="M760 670H778" marker-end="url(#arw-g)"/>
+      <path class="e gate" d="M940 670H958" marker-end="url(#arw-g)"/>
+    </g>
+
+
+    <!-- ===== Group titles (drawn over edges, with a halo) ===== -->
+    <g>
+      <text class="g-title" x="34" y="33">Clients &amp; interoperability</text>
+      <text class="g-title" x="34" y="183">FastAPI edge · app/core + app/routers</text>
+      <text class="g-title" x="754" y="183">MCP server · app/mcp_server.py</text>
+      <text class="g-title" x="34" y="409">Application services · app/services</text>
+      <text class="g-title" x="154" y="613">LangGraph agent · app/agents · matching, Co-Pilot &amp; HITL</text>
+      <text class="g-title" x="34" y="793">Repositories &amp; clients · app/repositories + app/clients</text>
+      <text class="g-title" x="34" y="928">PostgreSQL 16 + pgvector · Alembic-managed</text>
+      <text class="g-title" x="1174" y="713">External APIs</text>
+    </g>
+
+    <!-- ===== Nodes: clients ===== -->
+    <g>
+      <rect class="n" x="40" y="58" width="300" height="52" rx="4"/>
+      <text class="nt" x="190" y="76">Streamlit reviewer UI</text>
+      <text class="ns" x="190" y="94">point-of-care · cohort screening tabs</text>
+
+      <rect class="n" x="390" y="58" width="240" height="52" rx="4"/>
+      <text class="nt" x="510" y="76">REST API consumers</text>
+      <text class="ns" x="510" y="94">scripts · integrations · evals</text>
+
+      <rect class="n" x="770" y="58" width="300" height="52" rx="4"/>
+      <text class="nt" x="920" y="76">External AI assistants</text>
+      <text class="ns" x="920" y="94">Claude Desktop · hospital co-pilots</text>
+    </g>
+
+    <!-- ===== Nodes: edge + MCP ===== -->
+    <g>
+      <rect class="n" x="40" y="210" width="640" height="46" rx="4"/>
+      <text class="nt" x="360" y="224">ASGI middleware &amp; RFC 7807 error handlers</text>
+      <text class="ns" x="360" y="242">X-Request-ID · single-line JSON logs · ProblemDetails 400/404/422/500/502</text>
+
+      <rect class="n" x="40" y="290" width="640" height="46" rx="4"/>
+      <text class="nt" x="360" y="304">Thin APIRouters · /api/v1</text>
+      <text class="ns" x="360" y="322">/studies · /facilities · /patients · /eligibility · /matches · /audit-logs</text>
+
+      <rect class="n" x="760" y="210" width="320" height="80" rx="4"/>
+      <text class="nt" x="920" y="230">FastMCP tool server</text>
+      <text class="ns" x="920" y="250">search_local_trials · fetch_live_ctgov_study</text>
+      <text class="ns" x="920" y="268">explicit AsyncSessionLocal transaction</text>
+    </g>
+
+    <!-- ===== Nodes: services ===== -->
+    <g>
+      <rect class="n" x="40" y="436" width="196" height="50" rx="4"/>
+      <text class="nt" x="138" y="452">StudyService</text>
+      <text class="ns" x="138" y="470">ingest · MDM · catalog</text>
+
+      <rect class="n" x="251" y="436" width="196" height="50" rx="4"/>
+      <text class="nt" x="349" y="452">SyntheticPatientService</text>
+      <text class="ns" x="349" y="470">seed · generate · browse</text>
+
+      <rect class="n" x="462" y="436" width="196" height="50" rx="4"/>
+      <text class="nt" x="560" y="452">EligibilityService</text>
+      <text class="ns" x="560" y="470">pre-filter → LLM verdict</text>
+
+      <rect class="n" x="673" y="436" width="196" height="50" rx="4"/>
+      <text class="nt" x="771" y="452">MatchingService</text>
+      <text class="ns" x="771" y="470">hybrid RAG · cohort screen</text>
+
+      <rect class="n gate" x="884" y="436" width="196" height="50" rx="4"/>
+      <text class="nt" x="982" y="452">AuditLogService</text>
+      <text class="ns" x="982" y="470">SHA-256 integrity check</text>
+
+      <text class="note" x="40" y="524">pure helpers</text>
+      <rect class="n helper" x="220" y="504" width="270" height="40" rx="4"/>
+      <text class="nt" x="355" y="516" style="font-size:12px">Deterministic pre-filter</text>
+      <text class="ns" x="355" y="532">status · age bounds · sex</text>
+
+      <rect class="n helper" x="510" y="504" width="270" height="40" rx="4"/>
+      <text class="nt" x="645" y="516" style="font-size:12px">Geospatial site ranker</text>
+      <text class="ns" x="645" y="532">Haversine · max travel miles</text>
+
+      <rect class="n helper gate" x="800" y="504" width="280" height="40" rx="4"/>
+      <text class="nt" x="940" y="516" style="font-size:12px">PII scrubber</text>
+      <text class="ns" x="940" y="532">SSN · phone · email · MRN redacted</text>
+    </g>
+
+    <!-- ===== Nodes: agent graph ===== -->
+    <g>
+      <rect class="n" x="160" y="646" width="130" height="48" rx="4"/>
+      <text class="nt code" x="225" y="662">prefilter</text>
+      <text class="ns" x="225" y="680">hard rules</text>
+
+      <rect class="n" x="310" y="646" width="130" height="48" rx="4"/>
+      <text class="nt code" x="375" y="662">retrieve</text>
+      <text class="ns" x="375" y="680">SQL + pgvector</text>
+
+      <rect class="n" x="460" y="646" width="150" height="48" rx="4"/>
+      <text class="nt code" x="535" y="662">clinical_reasoning</text>
+      <text class="ns" x="535" y="680">cited clauses</text>
+
+      <rect class="n" x="630" y="646" width="130" height="48" rx="4"/>
+      <text class="nt code" x="695" y="662">rank_sites</text>
+      <text class="ns" x="695" y="680">nearest sites</text>
+
+      <polygon class="n gate" points="795,646 925,646 940,670 925,694 795,694 780,670"/>
+      <text class="nt code gate-t" x="860" y="662">human_review_gate</text>
+      <text class="ns" x="860" y="680">interrupt()</text>
+
+      <rect class="n" x="960" y="646" width="120" height="48" rx="4"/>
+      <text class="nt code" x="1020" y="662">finalize</text>
+      <text class="ns" x="1020" y="680">audit + persist</text>
+
+      <text class="note" x="160" y="718">Co-Pilot answers follow-ups on the same thread_id · POST /matches/review resumes the gate with Command(resume=…)</text>
+    </g>
+
+    <!-- ===== Nodes: repositories & clients ===== -->
+    <g>
+      <rect class="n" x="40" y="820" width="340" height="46" rx="4"/>
+      <text class="nt" x="210" y="834">Domain repositories</text>
+      <text class="ns" x="210" y="852">Study · Facility · SyntheticPatient · TrialMatch</text>
+
+      <rect class="n gate" x="400" y="820" width="190" height="46" rx="4"/>
+      <text class="nt" x="495" y="834">AuditLogRepository</text>
+      <text class="ns" x="495" y="852">append-only · log_event()</text>
+
+      <rect class="n" x="640" y="820" width="220" height="46" rx="4"/>
+      <text class="nt" x="750" y="834">LLM clinical reasoner</text>
+      <text class="ns" x="750" y="852">structured output · embeddings</text>
+
+      <rect class="n" x="880" y="820" width="200" height="46" rx="4"/>
+      <text class="nt" x="980" y="834">ClinicalTrialsClient</text>
+      <text class="ns" x="980" y="852">retries 429/5xx · 1s 2s 4s</text>
+    </g>
+
+    <!-- ===== Nodes: database ===== -->
+    <g>
+      <path class="n" d="M40 962V1026A105 8 0 0 0 250 1026V962z"/>
+      <ellipse class="n" cx="145" cy="962" rx="105" ry="8"/>
+      <text class="nt" x="145" y="986">Relational tables</text>
+      <text class="ns" x="145" y="1004">studies · facilities · patients</text>
+      <text class="ns" x="145" y="1019">study_facilities · trial_matches</text>
+
+      <path class="n" d="M262 962V1026A59 8 0 0 0 380 1026V962z"/>
+      <ellipse class="n" cx="321" cy="962" rx="59" ry="8"/>
+      <text class="nt" x="321" y="986">pgvector</text>
+      <text class="ns" x="321" y="1004">embeddings</text>
+      <text class="ns" x="321" y="1019">Vector(1536)</text>
+
+      <path class="n gate" d="M400 962V1026A95 8 0 0 0 590 1026V962z"/>
+      <ellipse class="n gate" cx="495" cy="962" rx="95" ry="8"/>
+      <text class="nt gate-t" x="495" y="986">audit_logs ledger</text>
+      <text class="ns" x="495" y="1004">insert-only</text>
+      <text class="ns" x="495" y="1019">SHA-256 payload digest</text>
+
+      <path class="n gate" d="M610 962V1026A120 8 0 0 0 850 1026V962z"/>
+      <ellipse class="n gate" cx="730" cy="962" rx="120" ry="8"/>
+      <text class="nt" x="730" y="986">LangGraph checkpoints</text>
+      <text class="ns" x="730" y="1004">AsyncPostgresSaver</text>
+      <text class="ns" x="730" y="1019">keyed by thread_id</text>
+
+      <text class="note" x="880" y="972">One AsyncSession per request:</text>
+      <text class="note" x="880" y="990">single commit or rollback, with the</text>
+      <text class="note" x="880" y="1008">audit row in the same transaction.</text>
+    </g>
+
+    <!-- ===== Nodes: external ===== -->
+    <g>
+      <rect class="n ext" x="1180" y="737" width="220" height="46" rx="4"/>
+      <text class="nt" x="1290" y="751">LLM provider API</text>
+      <text class="ns" x="1290" y="769">clause reasoning · embeddings</text>
+
+      <rect class="n ext" x="1180" y="820" width="220" height="46" rx="4"/>
+      <text class="nt" x="1290" y="834">ClinicalTrials.gov v2</text>
+      <text class="ns" x="1290" y="852">GET /studies · public data</text>
+    </g>
+  </g>
+<g transform="translate(0 1137)"><rect class="n " x="24" y="-7" width="24" height="14" rx="2"/><text class="lg" x="56" y="0">Component</text><rect class="n helper" x="146.9" y="-7" width="24" height="14" rx="2"/><text class="lg" x="178.9" y="0">Pure function, no I/O</text><rect class="n gate" x="343.0" y="-7" width="24" height="14" rx="2"/><text class="lg" x="375.0" y="0">Compliance control: PII scrubbing, HITL gate, audit ledger</text><rect class="n ext" x="764.8" y="-7" width="24" height="14" rx="2"/><text class="lg" x="796.8" y="0">External system</text></g>
+</svg>

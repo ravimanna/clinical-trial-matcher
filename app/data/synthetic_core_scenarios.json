@@ -1,0 +1,909 @@
+{
+  "patients": [
+    {
+      "patient_id": "SYNTH-PT-001",
+      "age_years": 54,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of breast, HER2-positive, stage IIIA",
+          "code": "C50.911",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "HER2",
+          "result": "POSITIVE",
+          "value": 3,
+          "unit": "IHC score"
+        },
+        {
+          "name": "ER",
+          "result": "NEGATIVE"
+        },
+        {
+          "name": "PR",
+          "result": "NEGATIVE"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 13.1,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 95,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "Left ventricular ejection fraction (ECHO)",
+          "loinc_code": "10230-1",
+          "value": 62,
+          "unit": "%"
+        }
+      ],
+      "medications": [
+        "trastuzumab",
+        "pertuzumab",
+        "docetaxel"
+      ],
+      "ecog_performance_status": 0,
+      "city": "Boston",
+      "state": "MA",
+      "zip_code": "02115",
+      "latitude": 42.3376,
+      "longitude": -71.1046
+    },
+    {
+      "patient_id": "SYNTH-PT-002",
+      "age_years": 47,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of breast, HER2-positive, metastatic",
+          "code": "C50.912",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "HER2",
+          "result": "POSITIVE",
+          "value": 3,
+          "unit": "IHC score"
+        },
+        {
+          "name": "ER",
+          "result": "POSITIVE",
+          "value": 80,
+          "unit": "%"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 12.2,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 210,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 95,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "trastuzumab",
+        "letrozole"
+      ],
+      "ecog_performance_status": 1,
+      "city": "Houston",
+      "state": "TX",
+      "zip_code": "77030",
+      "latitude": 29.7079,
+      "longitude": -95.3977
+    },
+    {
+      "patient_id": "SYNTH-PT-003",
+      "age_years": 63,
+      "sex": "MALE",
+      "conditions": [
+        {
+          "display": "Non-small cell lung cancer, adenocarcinoma, stage IV",
+          "code": "C34.90",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "EGFR",
+          "result": "NEGATIVE"
+        },
+        {
+          "name": "ALK",
+          "result": "NEGATIVE"
+        },
+        {
+          "name": "KRAS G12C",
+          "result": "POSITIVE"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 12.8,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 1.0,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 78,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "carboplatin",
+        "pemetrexed"
+      ],
+      "ecog_performance_status": 1,
+      "city": "New York",
+      "state": "NY",
+      "zip_code": "10065",
+      "latitude": 40.7644,
+      "longitude": -73.9566
+    },
+    {
+      "patient_id": "SYNTH-PT-004",
+      "age_years": 18,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Hodgkin lymphoma, nodular sclerosis",
+          "code": "C81.10",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "CD30",
+          "result": "POSITIVE"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 11.9,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 118,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "brentuximab vedotin"
+      ],
+      "ecog_performance_status": 0,
+      "city": "Rochester",
+      "state": "MN",
+      "zip_code": "55905",
+      "latitude": 44.0225,
+      "longitude": -92.4669
+    },
+    {
+      "patient_id": "SYNTH-PT-005",
+      "age_years": 75,
+      "sex": "MALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of colon, metastatic",
+          "code": "C18.9",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        },
+        {
+          "display": "Essential hypertension",
+          "code": "I10",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "KRAS",
+          "result": "WILD_TYPE"
+        },
+        {
+          "name": "MSI",
+          "result": "MSS"
+        },
+        {
+          "name": "BRAF V600E",
+          "result": "NEGATIVE"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 11.4,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 1.1,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 64,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "FOLFOX",
+        "bevacizumab",
+        "amlodipine"
+      ],
+      "ecog_performance_status": 1,
+      "city": "Seattle",
+      "state": "WA",
+      "zip_code": "98109",
+      "latitude": 47.6275,
+      "longitude": -122.331
+    },
+    {
+      "patient_id": "SYNTH-PT-006",
+      "age_years": 68,
+      "sex": "MALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of prostate, metastatic castration-resistant",
+          "code": "C61",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "BRCA2",
+          "result": "POSITIVE"
+        },
+        {
+          "name": "PSA",
+          "result": "ELEVATED",
+          "value": 24.5,
+          "unit": "ng/mL"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 12.5,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.9,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 84,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "Prostate specific antigen",
+          "loinc_code": "2857-1",
+          "value": 24.5,
+          "unit": "ng/mL"
+        }
+      ],
+      "medications": [
+        "enzalutamide",
+        "leuprolide"
+      ],
+      "ecog_performance_status": 1,
+      "city": "Nashville",
+      "state": "TN",
+      "zip_code": "37232",
+      "latitude": 36.1425,
+      "longitude": -86.8007
+    },
+    {
+      "patient_id": "SYNTH-PT-007",
+      "age_years": 59,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of ovary, high-grade serous, recurrent",
+          "code": "C56.9",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "recurrence"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "BRCA1",
+          "result": "POSITIVE"
+        },
+        {
+          "name": "HRD",
+          "result": "POSITIVE"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 11.8,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 95,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "CA-125",
+          "loinc_code": "10334-1",
+          "value": 182,
+          "unit": "U/mL"
+        }
+      ],
+      "medications": [
+        "olaparib"
+      ],
+      "ecog_performance_status": 1,
+      "city": "Philadelphia",
+      "state": "PA",
+      "zip_code": "19104",
+      "latitude": 39.9496,
+      "longitude": -75.1932
+    },
+    {
+      "patient_id": "SYNTH-PT-008",
+      "age_years": 71,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of pancreas, metastatic",
+          "code": "C25.9",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        },
+        {
+          "display": "Cachexia",
+          "code": "R64",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "BRCA2",
+          "result": "NEGATIVE"
+        },
+        {
+          "name": "CA 19-9",
+          "result": "ELEVATED",
+          "value": 1240,
+          "unit": "U/mL"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 9.6,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 2.1,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 132,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 71,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 1.4,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "gemcitabine",
+        "nab-paclitaxel",
+        "oxycodone"
+      ],
+      "ecog_performance_status": 3,
+      "city": "Chicago",
+      "state": "IL",
+      "zip_code": "60611",
+      "latitude": 41.8955,
+      "longitude": -87.6211
+    },
+    {
+      "patient_id": "SYNTH-PT-009",
+      "age_years": 58,
+      "sex": "MALE",
+      "conditions": [
+        {
+          "display": "Hepatocellular carcinoma",
+          "code": "C22.0",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        },
+        {
+          "display": "Chronic viral hepatitis B",
+          "code": "B18.1",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        },
+        {
+          "display": "Chronic kidney disease, stage 4",
+          "code": "N18.4",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "AFP",
+          "result": "ELEVATED",
+          "value": 860,
+          "unit": "ng/mL"
+        },
+        {
+          "name": "HBV DNA",
+          "result": "DETECTED",
+          "value": 45000,
+          "unit": "IU/mL"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 10.9,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 98,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 2.9,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 24,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 88,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 104,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 1.9,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "entecavir",
+        "atezolizumab",
+        "bevacizumab"
+      ],
+      "ecog_performance_status": 1,
+      "city": "Los Angeles",
+      "state": "CA",
+      "zip_code": "90095",
+      "latitude": 34.0663,
+      "longitude": -118.4455
+    },
+    {
+      "patient_id": "SYNTH-PT-010",
+      "age_years": 66,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Non-small cell lung cancer, squamous, stage IV",
+          "code": "C34.91",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        },
+        {
+          "display": "Systemic lupus erythematosus",
+          "code": "M32.9",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "PD-L1",
+          "result": "HIGH",
+          "value": 80,
+          "unit": "% TPS"
+        },
+        {
+          "name": "EGFR",
+          "result": "NEGATIVE"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 12.0,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 82,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "pembrolizumab",
+        "hydroxychloroquine",
+        "prednisone"
+      ],
+      "ecog_performance_status": 2,
+      "city": "Aurora",
+      "state": "CO",
+      "zip_code": "80045",
+      "latitude": 39.7453,
+      "longitude": -104.8382
+    }
+  ]
+}

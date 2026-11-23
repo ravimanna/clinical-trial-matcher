@@ -1,0 +1,139 @@
+"""Dependency-injection wiring for transport layers (routers, MCP server).
+
+Conventions:
+- Repository and client factories are private (`_get_*_repository`, `_get_*_client`) and are
+  composed only into Service factories within this module.
+- Only Service factories and their `Annotated[ServiceType, Depends(...)]` aliases (`*ServiceDep`)
+  are imported by `app/routers/` and `app/mcp_server.py`.
+
+Every repository factory takes `DbSessionDep`, so all repositories behind one request share a
+single AsyncSession and therefore a single atomic transaction.
+
+The external HTTP connection pool (`httpx.AsyncClient`) is owned by `app.main.lifespan` and read
+from `app.state`; tests replace `_get_clinical_trials_client` via `app.dependency_overrides`.
+"""
+
+from collections.abc import Callable
+from typing import Annotated
+
+import httpx
+from fastapi import Depends, Header, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.clients.clinical_trials import ClinicalTrialsClient
+from app.core.database import get_db_session
+from app.repositories.audit_log_repository import AuditLogRepository
+from app.repositories.facility_repository import FacilityRepository
+from app.repositories.study_repository import StudyRepository
+from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
+from app.schemas.actor_context import ActorContext
+from app.services.audit_log_service import AuditLogService
+from app.services.facility_service import FacilityService
+from app.services.study_service import StudyService
+from app.services.synthetic_patient_service import SyntheticPatientService
+
+# scope="function" commits/rolls back *before* the response is sent, so a failed commit
+# surfaces to the client as an error instead of silently following an already-sent 2xx.
+# This alias is the ONLY sanctioned way to obtain a session: FastAPI caches per (callable, scope),
+# so a bare Depends(get_db_session) yields a second session/transaction in the same request.
+# Enforced by evals/test_architecture_guardrails.py.
+DbSessionDep = Annotated[AsyncSession, Depends(get_db_session, scope="function")]
+
+
+# --- Private factories (composed only into services below) -----------------------------------
+
+
+def _get_http_client(request: Request) -> httpx.AsyncClient:
+    return request.app.state.http_client
+
+
+def _get_clinical_trials_client(
+    http_client: Annotated[httpx.AsyncClient, Depends(_get_http_client)],
+) -> ClinicalTrialsClient:
+    return ClinicalTrialsClient(http_client)
+
+
+def _get_study_repository(session: DbSessionDep) -> StudyRepository:
+    return StudyRepository(session)
+
+
+def _get_facility_repository(session: DbSessionDep) -> FacilityRepository:
+    return FacilityRepository(session)
+
+
+def _get_audit_log_repository(session: DbSessionDep) -> AuditLogRepository:
+    return AuditLogRepository(session)
+
+
+def _get_synthetic_patient_repository(session: DbSessionDep) -> SyntheticPatientRepository:
+    return SyntheticPatientRepository(session)
+
+
+# --- Public service factories & aliases (the only DI surface for transport layers) -----------
+
+
+def get_study_service(
+    clinical_trials_client: Annotated[ClinicalTrialsClient, Depends(_get_clinical_trials_client)],
+    study_repository: Annotated[StudyRepository, Depends(_get_study_repository)],
+    facility_repository: Annotated[FacilityRepository, Depends(_get_facility_repository)],
+    audit_log_repository: Annotated[AuditLogRepository, Depends(_get_audit_log_repository)],
+) -> StudyService:
+    return StudyService(
+        clinical_trials_client, study_repository, facility_repository, audit_log_repository
+    )
+
+
+def get_facility_service(
+    facility_repository: Annotated[FacilityRepository, Depends(_get_facility_repository)],
+) -> FacilityService:
+    return FacilityService(facility_repository)
+
+
+def get_audit_log_service(
+    audit_log_repository: Annotated[AuditLogRepository, Depends(_get_audit_log_repository)],
+) -> AuditLogService:
+    return AuditLogService(audit_log_repository)
+
+
+def get_synthetic_patient_service(
+    synthetic_patient_repository: Annotated[
+        SyntheticPatientRepository, Depends(_get_synthetic_patient_repository)
+    ],
+    audit_log_repository: Annotated[AuditLogRepository, Depends(_get_audit_log_repository)],
+) -> SyntheticPatientService:
+    return SyntheticPatientService(synthetic_patient_repository, audit_log_repository)
+
+
+StudyServiceDep = Annotated[StudyService, Depends(get_study_service)]
+FacilityServiceDep = Annotated[FacilityService, Depends(get_facility_service)]
+AuditLogServiceDep = Annotated[AuditLogService, Depends(get_audit_log_service)]
+SyntheticPatientServiceDep = Annotated[
+    SyntheticPatientService, Depends(get_synthetic_patient_service)
+]
+
+
+# --- Request actor (who is writing, for the audit ledger) -------------------------------------
+
+DEFAULT_ACTOR_ID = "system"
+
+# Lengths mirror audit_logs.actor_id / actor_role: oversized headers are a 422, not a DB error.
+_ActorIdHeader = Annotated[str, Header(alias="X-Actor-ID", min_length=1, max_length=100)]
+_ActorRoleHeader = Annotated[str, Header(alias="X-Actor-Role", min_length=1, max_length=50)]
+
+
+def _actor_context_dependency(default_role: str) -> Callable[..., ActorContext]:
+    """One header contract for every write endpoint; only the unattended default role varies."""
+
+    def _get_actor_context(
+        actor_id: _ActorIdHeader = DEFAULT_ACTOR_ID,
+        actor_role: _ActorRoleHeader = default_role,
+    ) -> ActorContext:
+        return ActorContext(actor_id=actor_id, actor_role=actor_role)
+
+    return _get_actor_context
+
+
+IngestionActorContextDep = Annotated[
+    ActorContext, Depends(_actor_context_dependency("INGESTION_SERVICE"))
+]
+SeedActorContextDep = Annotated[ActorContext, Depends(_actor_context_dependency("SEED_SERVICE"))]
