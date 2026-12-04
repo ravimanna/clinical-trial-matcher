@@ -32,11 +32,12 @@ class Base(DeclarativeBase):
 
 def _build_engine() -> AsyncEngine:
     settings = get_settings()
+    # Bound parameters are clinical values; keep them out of exception messages (and so logs).
     if settings.ENVIRONMENT == "test":
         # pytest-asyncio gives every test its own event loop, and asyncpg connections are bound
         # to the loop that opened them; a pool would hand a dead-loop connection to the next test.
-        return create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
-    return create_async_engine(settings.DATABASE_URL, pool_pre_ping=True)
+        return create_async_engine(settings.DATABASE_URL, poolclass=NullPool, hide_parameters=True)
+    return create_async_engine(settings.DATABASE_URL, pool_pre_ping=True, hide_parameters=True)
 
 
 engine = _build_engine()

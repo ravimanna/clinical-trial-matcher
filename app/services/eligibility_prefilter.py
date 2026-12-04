@@ -5,13 +5,17 @@
 hard demographic/status rules, shared by single-pair matching, cohort screening, and
 `force_llm` overrides, so obvious mismatches are excluded in microseconds before any LLM call.
 
-Every applicable reason is collected (never short-circuited) in a fixed order (status, age,
-sex) so clinicians and the audit ledger see all hard exclusions at once, reproducibly.
+Every applicable finding is collected (never short-circuited) in a fixed order (status, age,
+sex) so clinicians and the audit ledger see all of them at once, reproducibly.
+
+A demographic the study restricts on but the chart lacks is reported as missing, not as an
+exclusion: a charting gap must never cost the patient a trial (the same principle as missing
+labs in US-2.3), so the caller turns it into a POTENTIALLY_ELIGIBLE "record this" flag.
 """
 
 from app.models.study import Study
 from app.models.synthetic_patient import SyntheticPatient
-from app.schemas.eligibility import PreFilterExclusionReason, PreFilterResult
+from app.schemas.eligibility import MissingDemographic, PreFilterExclusionReason, PreFilterResult
 from app.schemas.ingestion import DEFAULT_SEX
 
 RECRUITING_STATUS = "RECRUITING"
@@ -24,8 +28,13 @@ def _normalize_sex(value: str | None) -> str | None:
     return _SEX_ALIASES.get(candidate, candidate) or None
 
 
-def _exclusion_reasons(study: Study, patient: SyntheticPatient) -> list[PreFilterExclusionReason]:
+def evaluate_prefilter(study: Study, patient: SyntheticPatient) -> PreFilterResult:
+    """Apply the hard status/age/sex rules.
+
+    `passed` is True only when no rule excludes and no restricted demographic is missing.
+    """
     reasons: list[PreFilterExclusionReason] = []
+    missing: list[MissingDemographic] = []
 
     if (study.overall_status or "").strip().upper() != RECRUITING_STATUS:
         reasons.append(PreFilterExclusionReason.STUDY_NOT_RECRUITING)
@@ -34,7 +43,7 @@ def _exclusion_reasons(study: Study, patient: SyntheticPatient) -> list[PreFilte
     min_age, max_age, age = study.min_age_years, study.max_age_years, patient.age_years
     if min_age is not None or max_age is not None:
         if age is None:
-            reasons.append(PreFilterExclusionReason.MISSING_DEMOGRAPHICS)
+            missing.append(MissingDemographic.AGE)
         else:
             if min_age is not None and age < min_age:
                 reasons.append(PreFilterExclusionReason.AGE_BELOW_MINIMUM)
@@ -45,21 +54,14 @@ def _exclusion_reasons(study: Study, patient: SyntheticPatient) -> list[PreFilte
     if study_sex is not None and study_sex != DEFAULT_SEX:
         patient_sex = _normalize_sex(patient.sex)
         if patient_sex is None:
-            # One code per missing-data condition: age and sex both absent is reported once.
-            if PreFilterExclusionReason.MISSING_DEMOGRAPHICS not in reasons:
-                reasons.append(PreFilterExclusionReason.MISSING_DEMOGRAPHICS)
+            missing.append(MissingDemographic.SEX)
         elif patient_sex != study_sex:
             reasons.append(PreFilterExclusionReason.SEX_MISMATCH)
 
-    return reasons
-
-
-def evaluate_prefilter(study: Study, patient: SyntheticPatient) -> PreFilterResult:
-    """Apply the hard status/age/sex rules; `passed` is True only when no rule excludes."""
-    reasons = _exclusion_reasons(study, patient)
     return PreFilterResult(
-        passed=not reasons,
+        passed=not reasons and not missing,
         exclusion_reasons=reasons,
+        missing_demographics=missing,
         patient_id=patient.patient_id,
         nct_id=study.nct_id,
     )

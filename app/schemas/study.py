@@ -9,6 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.facility import FacilityRead
 from app.schemas.pagination import Page
 
+# ClinicalTrials.gov identifiers are "NCT" followed by exactly eight digits.
+NCT_ID_PATTERN = r"^NCT\d{8}$"
+# Mirrors studies.nct_id (String(20)), so oversized input is a 422 rather than a DB error.
+NCT_ID_MAX_LENGTH = 20
+
 
 class StudyIngestRequest(BaseModel):
     condition: str | None = None

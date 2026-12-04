@@ -1,6 +1,7 @@
 import json
 import logging
 import sys
+import traceback
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -24,8 +25,52 @@ def _extract_extra_fields(record: logging.LogRecord) -> dict[str, Any]:
     }
 
 
+# Bounds the walk over __cause__/__context__, which can in principle be cyclic.
+_MAX_EXCEPTION_CHAIN = 10
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    while current is not None and current not in chain and len(chain) < _MAX_EXCEPTION_CHAIN:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _qualified_type(exc: BaseException) -> str:
+    return f"{type(exc).__module__}.{type(exc).__qualname__}"
+
+
+def redacted_exception_fields(exc: BaseException) -> dict[str, Any]:
+    """Exception types and stack frames, without any exception message.
+
+    Messages routinely carry data: SQLAlchemy errors embed the statement's bound parameters,
+    and drivers quote the offending value ("invalid input ... 'HER2 POSITIVE'"). Frames only
+    show source lines, never local values, so they are safe to log.
+    """
+    chain = _exception_chain(exc)
+    return {
+        "exception_type": _qualified_type(exc),
+        "exception_chain": [_qualified_type(cause) for cause in chain[1:]],
+        # Outermost first: the request path, then where each underlying failure originated.
+        "exception_stack": "\n".join(
+            f"{_qualified_type(link)}:\n{''.join(traceback.format_tb(link.__traceback__))}"
+            for link in chain
+        ),
+    }
+
+
 class StructuredJsonFormatter(logging.Formatter):
-    """Render each log record as a single-line JSON object."""
+    """Render each log record as a single-line JSON object.
+
+    Exception messages are omitted unless `include_exception_messages` is set (local
+    development only): they can contain clinical values, and stdout logs leave the service.
+    """
+
+    def __init__(self, *, include_exception_messages: bool = False) -> None:
+        super().__init__()
+        self._include_exception_messages = include_exception_messages
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -38,15 +83,20 @@ class StructuredJsonFormatter(logging.Formatter):
         # Core fields win over caller-supplied extras so the envelope stays trustworthy.
         for key, value in _extract_extra_fields(record).items():
             payload.setdefault(key, value)
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+        if record.exc_info and record.exc_info[1] is not None:
+            if self._include_exception_messages:
+                payload["exception"] = self.formatException(record.exc_info)
+            else:
+                payload.update(redacted_exception_fields(record.exc_info[1]))
         return json.dumps(payload, default=str, ensure_ascii=False)
 
 
-def configure_logging(debug: bool) -> None:
-    """Route all application and server logs to stdout as structured JSON."""
+def configure_logging(debug: bool, *, include_exception_messages: bool = False) -> None:
+    """Route all application and server logs (uvicorn's too) to stdout as structured JSON."""
     handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(StructuredJsonFormatter())
+    handler.setFormatter(
+        StructuredJsonFormatter(include_exception_messages=include_exception_messages)
+    )
 
     root = logging.getLogger()
     root.handlers.clear()

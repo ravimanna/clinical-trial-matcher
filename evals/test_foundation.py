@@ -1,11 +1,13 @@
 import json
 import logging
-from collections.abc import AsyncIterator
+import sys
+from collections.abc import AsyncIterator, Iterator
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from app.core.config import get_settings
 from app.core.exceptions import DomainError, ExternalIntegrationError, ResourceNotFoundError
 from app.core.logging import StructuredJsonFormatter, request_id_ctx
 from app.core.middleware import REQUEST_ID_HEADER
@@ -93,6 +95,80 @@ async def test_unhandled_error_does_not_leak_internals(client: httpx.AsyncClient
     response = await client.get("/_test/boom")
 
     assert "secret internal detail" not in response.text
+
+
+@pytest.fixture
+def debug_enabled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("DEBUG", "true")
+    get_settings.cache_clear()
+    yield
+    # Runs before monkeypatch restores DEBUG, so the next get_settings() re-reads it.
+    get_settings.cache_clear()
+
+
+async def test_debug_mode_still_hides_internals(debug_enabled: None) -> None:
+    # Starlette's debug mode would replace the 500 handler with an HTML traceback page.
+    app = create_app()
+
+    @app.get("/_test/boom")
+    async def boom() -> None:
+        raise RuntimeError("secret internal detail")
+
+    assert get_settings().DEBUG is True
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/_test/boom")
+
+    assert response.status_code == 500
+    assert response.headers["content-type"] == "application/problem+json"
+    assert "secret internal detail" not in response.text
+    assert "Traceback" not in response.text
+
+
+# A clinical value carried by an exception message, as SQLAlchemy and asyncpg errors do. Source
+# lines appear in logged stack frames, so it is only ever referenced by name below.
+CLINICAL_VALUE = "HER2 POSITIVE; Hemoglobin 13.1"
+
+
+def _save_chart() -> None:
+    try:
+        raise ValueError(CLINICAL_VALUE)
+    except ValueError as exc:
+        raise RuntimeError(f"Saving chart failed: {CLINICAL_VALUE}") from exc
+
+
+def _unhandled_exception_record() -> logging.LogRecord:
+    try:
+        _save_chart()
+    except RuntimeError:
+        return logging.LogRecord(
+            "app.http",
+            logging.ERROR,
+            __file__,
+            1,
+            "request.unhandled_exception",
+            None,
+            sys.exc_info(),
+        )
+    raise AssertionError("_save_chart() must raise")
+
+
+def test_exception_log_keeps_types_and_frames_but_no_messages() -> None:
+    line = StructuredJsonFormatter().format(_unhandled_exception_record())
+
+    payload = json.loads(line)
+    assert CLINICAL_VALUE not in line
+    assert "exception" not in payload
+    assert payload["exception_type"] == "builtins.RuntimeError"
+    assert payload["exception_chain"] == ["builtins.ValueError"]
+    assert "_save_chart" in payload["exception_stack"]
+
+
+def test_exception_messages_are_logged_only_when_enabled() -> None:
+    # Negative control: the same record does leak the value when messages are switched on.
+    formatter = StructuredJsonFormatter(include_exception_messages=True)
+
+    assert CLINICAL_VALUE in formatter.format(_unhandled_exception_record())
 
 
 def test_formatter_emits_single_line_json_with_extras() -> None:

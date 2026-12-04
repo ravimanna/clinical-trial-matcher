@@ -7,9 +7,11 @@ from app.clients.clinical_trials import (
     normalize_age_years,
     normalize_sex,
 )
+from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
 
 __all__ = [
     "ClinicalTrialsClient",
+    "LLMClinicalReasoner",
     "NormalizedFacilityLocation",
     "NormalizedStudy",
     "normalize_age_years",

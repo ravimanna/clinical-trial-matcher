@@ -11,5 +11,6 @@ from app.models.facility import Facility
 from app.models.study import Study
 from app.models.study_facility import StudyFacility
 from app.models.synthetic_patient import SyntheticPatient
+from app.models.trial_match import TrialMatch
 
-__all__ = ["AuditLog", "Facility", "Study", "StudyFacility", "SyntheticPatient"]
+__all__ = ["AuditLog", "Facility", "Study", "StudyFacility", "SyntheticPatient", "TrialMatch"]

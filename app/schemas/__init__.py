@@ -2,7 +2,24 @@
 
 from app.schemas.actor_context import ActorContext
 from app.schemas.audit_log import AuditLogRead, PaginatedAuditLogsResponse
-from app.schemas.eligibility import PreFilterExclusionReason, PreFilterResult
+from app.schemas.eligibility import (
+    ClauseEvaluation,
+    ClauseStatus,
+    ClauseType,
+    EligibilityEvaluateRequest,
+    EligibilityStatus,
+    MissingDemographic,
+    PaginatedTrialMatchesResponse,
+    PatientClinicalContext,
+    PreFilterExclusionReason,
+    PreFilterResult,
+    ReviewStatus,
+    TrialClinicalAssessment,
+    TrialCriteriaContext,
+    TrialMatchRead,
+    TrialMatchSummaryRead,
+    TrialMatchUpsertInput,
+)
 from app.schemas.facility import FacilityRead, PaginatedFacilitiesResponse
 from app.schemas.ingestion import NormalizedFacilityLocation, NormalizedStudy
 from app.schemas.pagination import Page
@@ -32,7 +49,13 @@ from app.schemas.synthetic_patient import (
 __all__ = [
     "ActorContext",
     "AuditLogRead",
+    "ClauseEvaluation",
+    "ClauseStatus",
+    "ClauseType",
+    "EligibilityEvaluateRequest",
+    "EligibilityStatus",
     "FacilityRead",
+    "MissingDemographic",
     "NormalizedFacilityLocation",
     "NormalizedStudy",
     "Page",
@@ -40,11 +63,14 @@ __all__ = [
     "PaginatedFacilitiesResponse",
     "PaginatedStudiesResponse",
     "PaginatedSyntheticPatientsResponse",
+    "PaginatedTrialMatchesResponse",
     "PatientBiomarker",
+    "PatientClinicalContext",
     "PatientCondition",
     "PatientLabResult",
     "PreFilterExclusionReason",
     "PreFilterResult",
+    "ReviewStatus",
     "StudyDetailRead",
     "StudyFacilityRead",
     "StudyIngestRequest",
@@ -58,4 +84,9 @@ __all__ = [
     "SyntheticPatientSeedResult",
     "SyntheticPatientSummaryRead",
     "SyntheticPatientUpsertInput",
+    "TrialClinicalAssessment",
+    "TrialCriteriaContext",
+    "TrialMatchRead",
+    "TrialMatchSummaryRead",
+    "TrialMatchUpsertInput",
 ]
