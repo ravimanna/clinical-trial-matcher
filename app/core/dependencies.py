@@ -9,8 +9,9 @@ Conventions:
 Every repository factory takes `DbSessionDep`, so all repositories behind one request share a
 single AsyncSession and therefore a single atomic transaction.
 
-The external HTTP connection pool (`httpx.AsyncClient`) is owned by `app.main.lifespan` and read
-from `app.state`; tests replace `_get_clinical_trials_client` via `app.dependency_overrides`.
+The external HTTP connection pool (`httpx.AsyncClient`) and the `AsyncOpenAI` client are owned by
+`app.main.lifespan` and read from `app.state`; tests replace `_get_clinical_trials_client` and
+`_get_llm_clinical_reasoner` via `app.dependency_overrides`.
 """
 
 from collections.abc import Callable
@@ -18,16 +19,20 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, Header, Request
+from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.clinical_trials import ClinicalTrialsClient
+from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
 from app.core.database import get_db_session
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.facility_repository import FacilityRepository
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
+from app.repositories.trial_match_repository import TrialMatchRepository
 from app.schemas.actor_context import ActorContext
 from app.services.audit_log_service import AuditLogService
+from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
 from app.services.study_service import StudyService
 from app.services.synthetic_patient_service import SyntheticPatientService
@@ -53,6 +58,17 @@ def _get_clinical_trials_client(
     return ClinicalTrialsClient(http_client)
 
 
+def _get_openai_client(request: Request) -> AsyncOpenAI | None:
+    # Absent when OPENAI_API_KEY is unset (and under ASGITransport, which skips lifespan).
+    return getattr(request.app.state, "openai_client", None)
+
+
+def _get_llm_clinical_reasoner(
+    openai_client: Annotated[AsyncOpenAI | None, Depends(_get_openai_client)],
+) -> LLMClinicalReasoner | None:
+    return LLMClinicalReasoner(openai_client) if openai_client is not None else None
+
+
 def _get_study_repository(session: DbSessionDep) -> StudyRepository:
     return StudyRepository(session)
 
@@ -67,6 +83,10 @@ def _get_audit_log_repository(session: DbSessionDep) -> AuditLogRepository:
 
 def _get_synthetic_patient_repository(session: DbSessionDep) -> SyntheticPatientRepository:
     return SyntheticPatientRepository(session)
+
+
+def _get_trial_match_repository(session: DbSessionDep) -> TrialMatchRepository:
+    return TrialMatchRepository(session)
 
 
 # --- Public service factories & aliases (the only DI surface for transport layers) -----------
@@ -104,12 +124,31 @@ def get_synthetic_patient_service(
     return SyntheticPatientService(synthetic_patient_repository, audit_log_repository)
 
 
+def get_eligibility_service(
+    synthetic_patient_repository: Annotated[
+        SyntheticPatientRepository, Depends(_get_synthetic_patient_repository)
+    ],
+    study_repository: Annotated[StudyRepository, Depends(_get_study_repository)],
+    trial_match_repository: Annotated[TrialMatchRepository, Depends(_get_trial_match_repository)],
+    audit_log_repository: Annotated[AuditLogRepository, Depends(_get_audit_log_repository)],
+    reasoner: Annotated[LLMClinicalReasoner | None, Depends(_get_llm_clinical_reasoner)],
+) -> EligibilityService:
+    return EligibilityService(
+        synthetic_patient_repository,
+        study_repository,
+        trial_match_repository,
+        audit_log_repository,
+        reasoner,
+    )
+
+
 StudyServiceDep = Annotated[StudyService, Depends(get_study_service)]
 FacilityServiceDep = Annotated[FacilityService, Depends(get_facility_service)]
 AuditLogServiceDep = Annotated[AuditLogService, Depends(get_audit_log_service)]
 SyntheticPatientServiceDep = Annotated[
     SyntheticPatientService, Depends(get_synthetic_patient_service)
 ]
+EligibilityServiceDep = Annotated[EligibilityService, Depends(get_eligibility_service)]
 
 
 # --- Request actor (who is writing, for the audit ledger) -------------------------------------
@@ -122,7 +161,10 @@ _ActorRoleHeader = Annotated[str, Header(alias="X-Actor-Role", min_length=1, max
 
 
 def _actor_context_dependency(default_role: str) -> Callable[..., ActorContext]:
-    """One header contract for every write endpoint; only the unattended default role varies."""
+    """One header contract for unattended write endpoints (ingestion, seeding).
+
+    Only the default role varies; a missing `X-Actor-ID` is attributed to `system`.
+    """
 
     def _get_actor_context(
         actor_id: _ActorIdHeader = DEFAULT_ACTOR_ID,
@@ -133,7 +175,17 @@ def _actor_context_dependency(default_role: str) -> Callable[..., ActorContext]:
     return _get_actor_context
 
 
+def _get_clinical_actor_context(
+    actor_id: _ActorIdHeader,
+    actor_role: _ActorRoleHeader = "COORDINATOR",
+) -> ActorContext:
+    # Clinical actions must be attributable to a person (21 CFR Part 11 audit trails): a missing
+    # X-Actor-ID is a 422, never "system". Real authentication will replace these headers.
+    return ActorContext(actor_id=actor_id, actor_role=actor_role)
+
+
 IngestionActorContextDep = Annotated[
     ActorContext, Depends(_actor_context_dependency("INGESTION_SERVICE"))
 ]
 SeedActorContextDep = Annotated[ActorContext, Depends(_actor_context_dependency("SEED_SERVICE"))]
+ClinicalActorContextDep = Annotated[ActorContext, Depends(_get_clinical_actor_context)]

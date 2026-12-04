@@ -19,7 +19,6 @@ Fixtures:
 
 import asyncio
 import os
-import re
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,12 +31,10 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
 
 from app.core.config import Settings, get_settings
-from evals.helpers import ApiClientFactory
+from evals.helpers import SAFE_TEST_DATABASE, ApiClientFactory, is_disposable_test_database
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MAINTENANCE_DATABASE = "postgres"
-# Destructive setup (DROP DATABASE) is only ever allowed against an obviously disposable name.
-_SAFE_TEST_DATABASE = re.compile(r"[a-z0-9_]+_test")
 
 
 def _resolve_test_database_url() -> URL:
@@ -45,18 +42,20 @@ def _resolve_test_database_url() -> URL:
     if explicit:
         return make_url(explicit)
     # Settings() directly (not get_settings) so the lru_cache isn't primed with dev values.
-    dev_url = make_url(Settings().DATABASE_URL)
+    dev_url = make_url(Settings().DATABASE_URL)  # pyright: ignore[reportCallIssue]
     return dev_url.set(database=f"{dev_url.database}_test")
 
 
+# Pinned first: ENVIRONMENT is required, and this process is a test run whatever .env says.
+os.environ["ENVIRONMENT"] = "test"
 TEST_DATABASE_URL = _resolve_test_database_url()
-if not _SAFE_TEST_DATABASE.fullmatch(TEST_DATABASE_URL.database or ""):
+# Destructive setup (DROP DATABASE) is only ever allowed against an obviously disposable name.
+if not is_disposable_test_database(TEST_DATABASE_URL.database):
     raise pytest.UsageError(
         f"Refusing to run: test database {TEST_DATABASE_URL.database!r} must match "
-        f"{_SAFE_TEST_DATABASE.pattern!r} because the suite drops and recreates it."
+        f"{SAFE_TEST_DATABASE.pattern!r} because the suite drops and recreates it."
     )
 
-os.environ["ENVIRONMENT"] = "test"
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL.render_as_string(hide_password=False)
 get_settings.cache_clear()
 

@@ -3,7 +3,7 @@
 import logging
 
 from app.models.audit_log import AuditLog
-from app.repositories.audit_log_repository import AuditLogRepository, compute_payload_sha256
+from app.repositories.audit_log_repository import AuditLogRepository, verify_entry
 from app.schemas.audit_log import AuditLogRead, PaginatedAuditLogsResponse
 
 logger = logging.getLogger(__name__)
@@ -13,8 +13,8 @@ _STORED_FIELDS = tuple(name for name in AuditLogRead.model_fields if name != "in
 
 
 def _to_read(entry: AuditLog) -> AuditLogRead:
-    # Re-hash on every read: a mismatch means the stored snapshot changed after it was recorded.
-    verified = compute_payload_sha256(entry.payload_snapshot) == entry.payload_sha256
+    # Re-hash on every read: a mismatch means the stored entry changed after it was recorded.
+    verified = verify_entry(entry)
     stored = {name: getattr(entry, name) for name in _STORED_FIELDS}
     return AuditLogRead.model_validate(stored | {"integrity_verified": verified})
 

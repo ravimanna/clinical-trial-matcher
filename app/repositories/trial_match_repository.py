@@ -1,0 +1,155 @@
+"""Idempotent persistence of the latest evaluation per (patient, study) pair (US-2.4)."""
+
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import contains_eager, defer
+
+from app.models.study import Study
+from app.models.synthetic_patient import SyntheticPatient
+from app.models.trial_match import TrialMatch
+from app.repositories.pagination import paginate
+from app.schemas.eligibility import EligibilityStatus, TrialMatchUpsertInput
+
+# Summary pages omit the rationale, clause list and evaluated criteria (several KB per row);
+# raiseload makes accidental access fail loudly.
+_SUMMARY_ONLY = [
+    defer(TrialMatch.summary_rationale, raiseload=True),
+    defer(TrialMatch.clause_evaluations, raiseload=True),
+    defer(TrialMatch.evaluated_criteria, raiseload=True),
+    defer(TrialMatch.evaluated_criteria_raw, raiseload=True),
+]
+
+
+# Natural keys and title for the DTOs; `updated_at` / `last_synced_at` feed `is_stale`.
+_PATIENT_KEYS = (SyntheticPatient.patient_id, SyntheticPatient.updated_at)
+_STUDY_KEYS = (Study.nct_id, Study.brief_title, Study.last_synced_at)
+# A single-match detail also compares the current chart and criteria text with what was
+# evaluated: exactly the PatientClinicalContext fields (still no location) and the criteria.
+_PATIENT_CHART = (
+    SyntheticPatient.age_years,
+    SyntheticPatient.sex,
+    SyntheticPatient.conditions,
+    SyntheticPatient.biomarkers,
+    SyntheticPatient.lab_results,
+    SyntheticPatient.medications,
+    SyntheticPatient.ecog_performance_status,
+)
+
+
+# Likewise the StudyEvaluationRecord columns (the hard-rule inputs and what the model is shown).
+_STUDY_FACTS = (
+    Study.overall_status,
+    Study.conditions,
+    Study.eligibility_criteria_raw,
+    Study.sex,
+    Study.min_age_years,
+    Study.max_age_years,
+)
+
+
+def _with_parent_keys(
+    stmt: Select[TrialMatch], *, with_current_inputs: bool = False
+) -> Select[TrialMatch]:
+    """Join the patient and study, loading only the columns the read DTOs need.
+
+    Natural keys and title are exposed; the patient's `updated_at` and study's `last_synced_at`
+    feed `is_stale`.
+
+    raiseload=True on every other parent column (clinical JSONB arrays, the 1536-float criteria
+    embedding) and relationship (Study's lazy="selectin" sites) means a page never loads them,
+    and any accidental access fails instead.
+    """
+    return (
+        stmt.join(TrialMatch.synthetic_patient)
+        .join(TrialMatch.study)
+        .options(
+            contains_eager(TrialMatch.synthetic_patient).load_only(
+                *_PATIENT_KEYS, *(_PATIENT_CHART if with_current_inputs else ()), raiseload=True
+            ),
+            contains_eager(TrialMatch.study)
+            .load_only(*_STUDY_KEYS, *(_STUDY_FACTS if with_current_inputs else ()), raiseload=True)
+            .raiseload(Study.study_facilities),
+        )
+    )
+
+
+def _apply_match_fields(match: TrialMatch, data: TrialMatchUpsertInput) -> None:
+    # Field names match the columns; model_dump returns fresh lists/dicts, so nothing is shared
+    # with the caller's record (or the audit snapshot built from it).
+    for field, value in data.model_dump(exclude={"synthetic_patient_id", "study_id"}).items():
+        setattr(match, field, value)
+
+
+class TrialMatchRepository:
+    """Persistence for `TrialMatch` rows; the caller owns the transaction."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def upsert_match(self, data: TrialMatchUpsertInput) -> tuple[TrialMatch, bool]:
+        """Insert or overwrite the pair's row; returns it with patient and study keys loaded."""
+        match = await self.get_by_patient_and_study(data.synthetic_patient_id, data.study_id)
+        created = match is None
+        if match is None:
+            match = TrialMatch(
+                synthetic_patient_id=data.synthetic_patient_id, study_id=data.study_id
+            )
+            self._session.add(match)
+        else:
+            # Bumped on every re-evaluation, even with an identical verdict: each one is an
+            # audited event and moves the pair to the top of the match list.
+            match.updated_at = datetime.now(UTC)
+        _apply_match_fields(match, data)
+        await self._session.flush()
+        if created:
+            # A new row's relationships are unloaded (lazy="raise"); re-selecting it through the
+            # eager joins fills them in on the same identity-map object.
+            await self.get_by_patient_and_study(data.synthetic_patient_id, data.study_id)
+        return match, created
+
+    async def get_by_patient_and_study(
+        self, synthetic_patient_id: uuid.UUID, study_id: uuid.UUID
+    ) -> TrialMatch | None:
+        return await self._session.scalar(
+            _with_parent_keys(select(TrialMatch)).where(
+                TrialMatch.synthetic_patient_id == synthetic_patient_id,
+                TrialMatch.study_id == study_id,
+            )
+        )
+
+    async def get_detail(self, match_id: uuid.UUID) -> TrialMatch | None:
+        """One match with its full detail plus the patient's current chart and the study's
+        current facts, for comparison with what was evaluated."""
+        return await self._session.scalar(
+            _with_parent_keys(select(TrialMatch), with_current_inputs=True).where(
+                TrialMatch.id == match_id
+            )
+        )
+
+    async def list_matches(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        patient_id: str | None = None,
+        nct_id: str | None = None,
+        overall_status: EligibilityStatus | None = None,
+    ) -> tuple[list[TrialMatch], int]:
+        stmt = _with_parent_keys(select(TrialMatch)).options(*_SUMMARY_ONLY)
+        if patient_id is not None:
+            stmt = stmt.where(SyntheticPatient.patient_id == patient_id)
+        if nct_id is not None:
+            stmt = stmt.where(Study.nct_id == nct_id)
+        if overall_status is not None:
+            stmt = stmt.where(TrialMatch.overall_status == overall_status.value)
+        return await paginate(
+            self._session,
+            stmt,
+            TrialMatch.updated_at.desc(),
+            TrialMatch.id.asc(),
+            limit=limit,
+            offset=offset,
+        )

@@ -228,3 +228,16 @@ async def test_get_unknown_study_returns_404_problem_details(api: httpx.AsyncCli
     body = assert_problem(response, 404, "RESOURCE_NOT_FOUND")
     assert body["detail"] == "Study NCT00000000 not found."
     assert body["request_id"] == "req-404"
+
+
+@pytest.mark.parametrize(
+    "nct_id",
+    ["not-an-id", "nct09990001", "NCT123", "NCT099900011", "N" * 10_000],
+    ids=["free-text", "lowercase", "too-short", "too-long", "oversized"],
+)
+async def test_get_study_rejects_malformed_nct_id_as_invalid_input(
+    api: httpx.AsyncClient, nct_id: str
+) -> None:
+    response = await api.get(f"/api/v1/studies/{nct_id}")
+
+    assert_problem(response, 422, "REQUEST_VALIDATION_ERROR")

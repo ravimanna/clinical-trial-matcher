@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories import AuditLogRepository
 from evals.audit_tampering import tamper_with_snapshot
-from evals.helpers import ApiClientFactory, assert_problem
+from evals.helpers import ApiClientFactory, assert_problem, stepping_clock
 
 T0 = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
 ARRANGED = [
@@ -22,7 +22,7 @@ ARRANGED = [
 
 @pytest.fixture
 async def arranged_ids(db_session: AsyncSession) -> list[uuid.UUID]:
-    repository = AuditLogRepository(db_session)
+    repository = AuditLogRepository(db_session, clock=stepping_clock(T0))
     ids = []
     for minutes, (entity_type, entity_id, action) in enumerate(ARRANGED):
         entry = await repository.log_event(
@@ -34,7 +34,6 @@ async def arranged_ids(db_session: AsyncSession) -> list[uuid.UUID]:
             reason_for_change="Synthetic arrange",
             payload_snapshot={"entity": entity_id, "nested": {"n": minutes}},
         )
-        entry.recorded_at_utc = T0 + timedelta(minutes=minutes)
         ids.append(entry.id)
     # Commit before the request so the request's unit of work cannot undo the arrangement.
     await db_session.commit()
@@ -71,6 +70,7 @@ async def test_lists_newest_first_with_full_shape(api: httpx.AsyncClient) -> Non
         "reason_for_change",
         "payload_snapshot",
         "payload_sha256",
+        "digest_version",
         "recorded_at_utc",
         "integrity_verified",
     }

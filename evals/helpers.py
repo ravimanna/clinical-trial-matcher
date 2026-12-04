@@ -1,7 +1,10 @@
 """Assertion and query helpers shared across evals."""
 
+import itertools
+import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +12,8 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.schemas.synthetic_patient import SyntheticPatientSeedRequest
+from app.schemas.ingestion import NormalizedStudy
+from app.schemas.synthetic_patient import SyntheticPatientSeedRequest, SyntheticPatientUpsertInput
 
 # Signature of the `api_client` fixture in conftest.py.
 ApiClientFactory = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
@@ -18,6 +22,22 @@ ApiClientFactory = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
 CORE_SCENARIOS_FIXTURE = (
     Path(__file__).resolve().parents[1] / "app" / "data" / "synthetic_core_scenarios.json"
 )
+
+# The suite drops and recreates its database, so only an obviously disposable name is allowed.
+SAFE_TEST_DATABASE = re.compile(r"[a-z0-9_]+_test")
+
+
+def is_disposable_test_database(name: str | None) -> bool:
+    return SAFE_TEST_DATABASE.fullmatch(name or "") is not None
+
+
+def stepping_clock(
+    start: datetime, step: timedelta = timedelta(minutes=1)
+) -> Callable[[], datetime]:
+    """A clock returning start, start + step, ... on successive calls (e.g. the audit ledger)."""
+    calls = itertools.count()
+    return lambda: start + step * next(calls)
+
 
 PROBLEM_DETAILS_KEYS = frozenset({"type", "title", "status", "error_code", "detail", "request_id"})
 
@@ -40,3 +60,48 @@ def assert_problem(response: httpx.Response, status: int, error_code: str) -> di
 def load_core_scenarios() -> SyntheticPatientSeedRequest:
     """The 10 pinned reference patients, parsed fresh on every call."""
     return SyntheticPatientSeedRequest.model_validate_json(CORE_SCENARIOS_FIXTURE.read_bytes())
+
+
+# --- Eligibility arrangement (US-2.4) ---------------------------------------------------------
+
+# Recruiting, female-only, ages 18-75: SYNTH-PT-001/002 pass the pre-filter, SYNTH-PT-006 (male)
+# fails it with SEX_MISMATCH only. The all-comers study admits every adult core patient.
+FEMALE_STUDY_NCT_ID = "NCT09990001"
+ALL_COMERS_STUDY_NCT_ID = "NCT09990002"
+SYNTHETIC_CRITERIA = (
+    "Inclusion Criteria:\n* HER2-positive breast cancer\n* ECOG 0-1\n* LVEF >= 50%\n\n"
+    "Exclusion Criteria:\n* Active CNS metastases"
+)
+
+
+def eligibility_study(nct_id: str, **overrides: Any) -> NormalizedStudy:
+    fields: dict[str, Any] = {
+        "nct_id": nct_id,
+        "brief_title": f"Synthetic Study {nct_id}",
+        "overall_status": "RECRUITING",
+        "conditions": ["HER2-positive Breast Cancer"],
+        "eligibility_criteria_raw": SYNTHETIC_CRITERIA,
+        "sex": "FEMALE",
+        "min_age_years": 18,
+        "max_age_years": 75,
+    }
+    return NormalizedStudy(**(fields | overrides))
+
+
+async def seed_eligibility_fixtures(session: AsyncSession) -> None:
+    """Seed the 10 core patients and two site-less studies, then commit the arrangement."""
+    # Imported here, not at module top: conftest imports this module before it pins the test
+    # environment, and app.repositories transitively creates the database engine.
+    from app.repositories import StudyRepository, SyntheticPatientRepository
+
+    patients = SyntheticPatientRepository(session)
+    for item in load_core_scenarios().patients:
+        await patients.upsert_patient(
+            SyntheticPatientUpsertInput.model_validate(item.model_dump(mode="json"))
+        )
+    studies = StudyRepository(session)
+    await studies.upsert_study(eligibility_study(FEMALE_STUDY_NCT_ID), facilities_by_key={})
+    await studies.upsert_study(
+        eligibility_study(ALL_COMERS_STUDY_NCT_ID, sex="ALL"), facilities_by_key={}
+    )
+    await session.commit()

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ResourceNotFoundError
 from app.models import AuditLog, SyntheticPatient
-from app.repositories import AuditLogRepository, SyntheticPatientRepository, compute_payload_sha256
+from app.repositories import AuditLogRepository, SyntheticPatientRepository, verify_entry
 from app.schemas import (
     ActorContext,
     SyntheticPatientGenerateRequest,
@@ -45,7 +45,7 @@ async def test_seeding_twice_is_idempotent_and_audits_every_upsert(
     assert {(e.actor_id, e.actor_role) for e in entries} == {
         ("informatics-lead-1", "CLINICAL_INFORMATICS")
     }
-    assert all(compute_payload_sha256(e.payload_snapshot) == e.payload_sha256 for e in entries)
+    assert all(verify_entry(e) for e in entries)
     assert {e.entity_id for e in entries} == {p.patient_id for p in first.patients}
 
     seeded_logs = [r for r in caplog.records if r.getMessage() == "patients.seeded"]
@@ -125,7 +125,7 @@ async def test_generate_records_parameters_on_every_verified_audit_entry(
         "Generated: scenario=nsclc count=5 seed=42 missing_workup_rate=0.5 comorbidity_rate=0.0"
     }
     assert {(e.actor_id, e.action) for e in entries} == {("informatics-lead-1", "PATIENT_SEEDED")}
-    assert all(compute_payload_sha256(e.payload_snapshot) == e.payload_sha256 for e in entries)
+    assert all(verify_entry(e) for e in entries)
 
 
 async def test_same_seed_reproduces_the_batch_apart_from_ids(db_session: AsyncSession) -> None:

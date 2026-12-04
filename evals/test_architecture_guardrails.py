@@ -13,6 +13,9 @@
    repositories and clients never import each other).
 6. Logging extras — an `extra` key that shadows a LogRecord attribute raises KeyError, but only
    when that log level is enabled, so it slips past tests that do not capture logs.
+7. Audited writes — trial matches reference the patient chart and trial version they used by
+   their PATIENT_SEEDED / STUDY_INGESTED audit entries (US-2.4). A write that skipped the audit
+   would leave no version to reference, so only the audited services may write them.
 """
 
 import ast
@@ -306,4 +309,60 @@ def test_log_extra_guardrail_flags_reserved_keys(tmp_path: Path) -> None:
     assert find_reserved_log_extra_keys(app_root) == [
         "app/svc.py:1 created",
         "app/svc.py:2 name",
+    ]
+
+
+# --- 7. Audited writes -----------------------------------------------------------------------
+
+# Write method -> (the one service allowed to call it, which audits every call; its repository).
+AUDITED_WRITES: dict[str, tuple[Path, Path]] = {
+    "upsert_patient": (
+        Path("app/services/synthetic_patient_service.py"),
+        Path("app/repositories/synthetic_patient_repository.py"),
+    ),
+    "upsert_study": (
+        Path("app/services/study_service.py"),
+        Path("app/repositories/study_repository.py"),
+    ),
+}
+
+
+def find_unaudited_writes(app_root: Path) -> list[str]:
+    """Return `file:line method` for each audited write called outside its audited service."""
+    hits: list[str] = []
+    for path in sorted(app_root.rglob("*.py")):
+        relative = path.relative_to(app_root.parent)
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            allowed = AUDITED_WRITES.get(node.func.attr)
+            if allowed is not None and relative not in allowed:
+                hits.append(f"{relative}:{node.lineno} {node.func.attr}")
+    return hits
+
+
+def test_only_the_audited_services_write_charts_and_studies() -> None:
+    hits = find_unaudited_writes(PROJECT_ROOT / "app")
+
+    assert not hits, (
+        "Write charts through SyntheticPatientService.seed() and studies through "
+        f"StudyService.ingest_studies(), so each version is audited: {hits}"
+    )
+
+
+def test_audited_write_guardrail_flags_bypasses(tmp_path: Path) -> None:
+    app_root = tmp_path / "app"
+    (app_root / "services").mkdir(parents=True)
+    (app_root / "services" / "synthetic_patient_service.py").write_text(
+        "await repo.upsert_patient(data)\n"
+    )
+    (app_root / "services" / "study_service.py").write_text("await repo.upsert_study(s, f)\n")
+    (app_root / "routers").mkdir()
+    (app_root / "routers" / "shortcut.py").write_text(
+        "await repo.upsert_patient(data)\nawait repo.upsert_study(s, f)\n"
+    )
+
+    assert find_unaudited_writes(app_root) == [
+        "app/routers/shortcut.py:1 upsert_patient",
+        "app/routers/shortcut.py:2 upsert_study",
     ]

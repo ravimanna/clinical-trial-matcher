@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["local", "test", "development", "staging", "production"]
@@ -18,13 +18,25 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "clinical-trial-matcher"
-    ENVIRONMENT: Environment = "local"
+    # Required, with no defaults: a deployment that forgot them would otherwise run as "local"
+    # (logging full exception messages, which can carry clinical values) against a database URL
+    # holding the well-known development password. Missing either one fails startup.
+    ENVIRONMENT: Environment
     DEBUG: bool = False
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres_dev_password@localhost:5432/app_db"
+    DATABASE_URL: str
     HTTP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
     CTGOV_BASE_URL: str = "https://clinicaltrials.gov/api/v2"
+    # Empty by default so tests and non-LLM endpoints run without credentials.
+    OPENAI_API_KEY: SecretStr = SecretStr("")
+    OPENAI_ELIGIBILITY_MODEL: str = "gpt-4o-mini"
+    # Per attempt. Long trials need a long answer: a 31-item follow-up took ~40 s with
+    # gpt-4o-mini and timed out at 30 s. Worst case per call is this x (1 + OPENAI_MAX_RETRIES).
+    OPENAI_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0)
+    # The SDK's own bounded exponential backoff (timeouts, 429, 5xx) before a call is reported.
+    OPENAI_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
 
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    # Required fields come from the environment / .env, which the type checker cannot see.
+    return Settings()  # pyright: ignore[reportCallIssue]

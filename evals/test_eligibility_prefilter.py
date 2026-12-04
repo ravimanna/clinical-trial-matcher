@@ -11,11 +11,12 @@ from pydantic import ValidationError
 from sqlalchemy import inspect as sa_inspect
 
 from app.models import Study, SyntheticPatient
-from app.schemas import PreFilterExclusionReason, PreFilterResult
+from app.schemas import MissingDemographic, PreFilterExclusionReason, PreFilterResult
 from app.services.eligibility_prefilter import evaluate_prefilter
 from evals.helpers import load_core_scenarios
 
 Reason = PreFilterExclusionReason
+Missing = MissingDemographic
 NCT_ID = "NCT09990001"
 
 
@@ -126,16 +127,31 @@ def test_sex_mismatch_is_excluded() -> None:
     assert _reasons(_study(sex="FEMALE"), patient) == [Reason.SEX_MISMATCH]
 
 
+# --- missing demographics: a data gap, never an exclusion ------------------------------------
+
+
 @pytest.mark.parametrize("bounds", [{"min_age_years": 18}, {"max_age_years": 75}])
-def test_missing_age_with_any_age_bound_is_missing_demographics(bounds: dict[str, int]) -> None:
-    assert _reasons(_study(**bounds), _patient(age_years=None)) == [Reason.MISSING_DEMOGRAPHICS]
+def test_missing_age_with_any_age_bound_is_reported_missing_not_excluded(
+    bounds: dict[str, int],
+) -> None:
+    result = evaluate_prefilter(_study(**bounds), _patient(age_years=None))
+
+    assert (result.passed, result.excluded) == (False, False)
+    assert result.missing_demographics == [Missing.AGE]
 
 
 @pytest.mark.parametrize("patient_sex", [None, "", "  "])
-def test_missing_sex_in_sex_restricted_study_is_missing_demographics(
+def test_missing_sex_in_sex_restricted_study_is_reported_missing_not_excluded(
     patient_sex: str | None,
 ) -> None:
-    assert _reasons(_study(sex="MALE"), _patient(sex=patient_sex)) == [Reason.MISSING_DEMOGRAPHICS]
+    result = evaluate_prefilter(_study(sex="MALE"), _patient(sex=patient_sex))
+
+    assert (result.passed, result.excluded) == (False, False)
+    assert result.missing_demographics == [Missing.SEX]
+
+
+def test_missing_demographic_flags_name_the_field_to_record() -> None:
+    assert [m.flag for m in Missing] == ["Age not recorded in chart", "Sex not recorded in chart"]
 
 
 # --- compound failures ------------------------------------------------------------------------
@@ -159,13 +175,14 @@ def test_status_and_age_failures_are_reported_together() -> None:
     assert _reasons(study, patient) == [Reason.STUDY_NOT_RECRUITING, Reason.AGE_BELOW_MINIMUM]
 
 
-def test_missing_age_and_sex_report_missing_demographics_once() -> None:
+def test_exclusions_and_missing_demographics_are_reported_separately() -> None:
     study = _study(overall_status="COMPLETED", min_age_years=18, sex="MALE")
 
-    assert _reasons(study, _patient(age_years=None, sex=None)) == [
-        Reason.STUDY_NOT_RECRUITING,
-        Reason.MISSING_DEMOGRAPHICS,
-    ]
+    result = evaluate_prefilter(study, _patient(age_years=None, sex=None))
+
+    assert result.excluded
+    assert result.exclusion_reasons == [Reason.STUDY_NOT_RECRUITING]
+    assert result.missing_demographics == [Missing.AGE, Missing.SEX]
 
 
 def test_result_identifies_the_pair_and_touches_no_database() -> None:
@@ -193,8 +210,20 @@ def _result(**fields: Any) -> PreFilterResult:
         {"passed": False},
         {"passed": False, "exclusion_reasons": ["SEX_MISMATCH", "SEX_MISMATCH"]},
         {"passed": False, "exclusion_reasons": ["NOT_A_REASON"]},
+        {"passed": False, "exclusion_reasons": ["MISSING_DEMOGRAPHICS"]},
+        {"passed": True, "missing_demographics": ["AGE"]},
+        {"passed": False, "missing_demographics": ["AGE", "AGE"]},
     ],
-    ids=["pass-with-reasons", "fail-without-reasons", "fail-default", "duplicate", "unknown-code"],
+    ids=[
+        "pass-with-reasons",
+        "fail-without-reasons",
+        "fail-default",
+        "duplicate",
+        "unknown-code",
+        "retired-missing-demographics-code",
+        "pass-with-missing-data",
+        "duplicate-missing",
+    ],
 )
 def test_result_rejects_inconsistent_verdicts(fields: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):

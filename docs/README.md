@@ -95,9 +95,9 @@ cp .env.example .env
 | Variable | Default | Purpose |
 |---|---|---|
 | `APP_NAME` | `clinical-trial-matcher` | Service name in logs and OpenAPI |
-| `ENVIRONMENT` | `local` | `local` or `test`. Under `test` the engine uses `NullPool`. |
+| `ENVIRONMENT` | *required* | `local`, `test`, `development`, `staging` or `production`. Under `test` the engine uses `NullPool`; only `local` logs full exception messages. The app refuses to start without it. |
 | `DEBUG` | `false` | Sets log verbosity. It never enables HTML tracebacks. |
-| `DATABASE_URL` | `postgresql+asyncpg://postgres:…@localhost:5432/app_db` | Async database URL |
+| `DATABASE_URL` | *required* | Async database URL. `.env.example` has the local Docker value; the app refuses to start without it. |
 | `HTTP_TIMEOUT_SECONDS` | `10.0` | Timeout for outbound HTTP calls |
 | `CTGOV_BASE_URL` | `https://clinicaltrials.gov/api/v2` | ClinicalTrials.gov API base URL |
 
@@ -182,7 +182,7 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 - **Pagination:** use `limit` (1–100, default 20) and `offset` (≥ 0). Responses have the shape `{items, total, limit, offset}`, ordered deterministically with a unique tie-breaker.
 - **Errors:** every 4xx and 5xx response is an RFC 7807 `ProblemDetails` object with `type`, `title`, `status`, `error_code`, `detail` and `request_id`. Validation errors never echo submitted values.
 - **Correlation:** send `X-Request-ID` (`^[A-Za-z0-9._-]{1,128}$`) or let the server generate one. It is returned in the response and included in every log line.
-- **Actor attribution:** send `X-Actor-ID` and `X-Actor-Role` on write endpoints. If you leave them out, the defaults are `system` with `INGESTION_SERVICE` or `SEED_SERVICE`.
+- **Actor attribution:** send `X-Actor-ID` and `X-Actor-Role` on write endpoints. Eligibility evaluations require `X-Actor-ID` (`422` without it; the role defaults to `COORDINATOR`). For ingestion and seeding you can leave them out, and the defaults are `system` with `INGESTION_SERVICE` or `SEED_SERVICE`.
 
 ---
 

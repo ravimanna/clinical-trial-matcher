@@ -1,0 +1,161 @@
+"""TrialMatchRepository (US-2.4) against real Postgres, inside the per-test transaction."""
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Study, SyntheticPatient, TrialMatch
+from app.repositories import StudyRepository, SyntheticPatientRepository, TrialMatchRepository
+from app.schemas import EligibilityStatus, TrialMatchUpsertInput
+from evals.helpers import (
+    ALL_COMERS_STUDY_NCT_ID,
+    FEMALE_STUDY_NCT_ID,
+    count_rows,
+    seed_eligibility_fixtures,
+)
+
+
+async def _parents(session: AsyncSession, patient_id: str, nct_id: str) -> tuple[Any, Any]:
+    patient = await SyntheticPatientRepository(session).get_by_patient_id(patient_id)
+    study = await StudyRepository(session).get_by_nct_id(nct_id)
+    assert patient is not None and study is not None
+    return patient, study
+
+
+def _input(patient: SyntheticPatient, study: Study, **overrides: Any) -> TrialMatchUpsertInput:
+    fields: dict[str, Any] = {
+        "synthetic_patient_id": patient.id,
+        "study_id": study.id,
+        "prefilter_passed": True,
+        "overall_status": "ELIGIBLE",
+        "model_reported_confidence": 0.9,
+        "summary_rationale": "Synthetic rationale.",
+        "clause_evaluations": [{"clause_type": "INCLUSION", "status": "SATISFIED"}],
+        "llm_model": "gpt-test-model",
+        "evaluated_at": datetime.now(UTC),
+    }
+    return TrialMatchUpsertInput(**(fields | overrides))
+
+
+async def _upsert(
+    session: AsyncSession, patient_id: str, nct_id: str, **overrides: Any
+) -> tuple[TrialMatch, bool]:
+    patient, study = await _parents(session, patient_id, nct_id)
+    return await TrialMatchRepository(session).upsert_match(_input(patient, study, **overrides))
+
+
+# --- upsert_match -----------------------------------------------------------------------------
+
+
+async def test_upsert_creates_row_with_parent_keys_loaded(db_session: AsyncSession) -> None:
+    await seed_eligibility_fixtures(db_session)
+
+    match, created = await _upsert(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+
+    assert created is True
+    # lazy="raise" relationships are populated by the repository, not lazily loaded.
+    assert match.synthetic_patient.patient_id == "SYNTH-PT-001"
+    assert match.study.nct_id == FEMALE_STUDY_NCT_ID
+    assert await count_rows(db_session, TrialMatch) == 1
+
+
+async def test_reevaluation_overwrites_the_same_row_and_bumps_updated_at(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    first, _ = await _upsert(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+    first_id, first_updated_at = first.id, first.updated_at
+    await db_session.commit()
+    await asyncio.sleep(0.001)  # distinct application-clock timestamps
+
+    second, created = await _upsert(
+        db_session,
+        "SYNTH-PT-001",
+        FEMALE_STUDY_NCT_ID,
+        overall_status="POTENTIALLY_ELIGIBLE",
+        missing_information_flags=["LVEF / Echocardiogram"],
+    )
+
+    assert created is False
+    assert second.id == first_id
+    assert second.updated_at > first_updated_at
+    assert second.overall_status == "POTENTIALLY_ELIGIBLE"
+    assert second.missing_information_flags == ["LVEF / Echocardiogram"]
+    assert await count_rows(db_session, TrialMatch) == 1
+
+
+# --- list_matches -----------------------------------------------------------------------------
+
+
+async def _seed_three_matches(session: AsyncSession) -> None:
+    await seed_eligibility_fixtures(session)
+    await _upsert(session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+    await _upsert(
+        session, "SYNTH-PT-002", FEMALE_STUDY_NCT_ID, overall_status="POTENTIALLY_ELIGIBLE"
+    )
+    await _upsert(session, "SYNTH-PT-001", ALL_COMERS_STUDY_NCT_ID, overall_status="INELIGIBLE")
+    await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected_total"),
+    [
+        ({}, 3),
+        ({"patient_id": "SYNTH-PT-001"}, 2),
+        ({"nct_id": FEMALE_STUDY_NCT_ID}, 2),
+        ({"overall_status": EligibilityStatus.INELIGIBLE}, 1),
+        ({"patient_id": "SYNTH-PT-001", "nct_id": FEMALE_STUDY_NCT_ID}, 1),
+        ({"patient_id": "SYNTH-PT-999"}, 0),
+    ],
+)
+async def test_list_filters_and_counts_from_the_filtered_query(
+    db_session: AsyncSession, filters: dict[str, Any], expected_total: int
+) -> None:
+    await _seed_three_matches(db_session)
+
+    items, total = await TrialMatchRepository(db_session).list_matches(**filters)
+
+    assert total == expected_total == len(items)
+
+
+async def test_list_pages_are_ordered_newest_first_without_repeats(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_three_matches(db_session)
+    repository = TrialMatchRepository(db_session)
+
+    pages = [(await repository.list_matches(limit=2, offset=o))[0] for o in (0, 2)]
+
+    ids = [match.id for page in pages for match in page]
+    assert [len(page) for page in pages] == [2, 1]
+    assert len(set(ids)) == 3
+    stamps = [match.updated_at for page in pages for match in page]
+    assert stamps == sorted(stamps, reverse=True)
+
+
+async def test_list_never_loads_bulky_columns_or_parent_collections(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_three_matches(db_session)
+    db_session.expunge_all()  # fresh objects, so nothing is already loaded from the arrangement
+
+    items, _ = await TrialMatchRepository(db_session).list_matches()
+    match = items[0]
+
+    assert match.synthetic_patient.patient_id.startswith("SYNTH-PT-")
+    assert match.study.brief_title
+    for access in (
+        lambda: match.clause_evaluations,
+        lambda: match.summary_rationale,
+        lambda: match.evaluated_criteria,
+        lambda: match.evaluated_criteria_raw,
+        lambda: match.synthetic_patient.lab_results,
+        lambda: match.study.criteria_embedding,
+        lambda: match.study.study_facilities,
+    ):
+        with pytest.raises(InvalidRequestError):
+            access()
