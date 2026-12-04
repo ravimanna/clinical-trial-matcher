@@ -68,8 +68,14 @@ LVEF_FLAG = "LVEF / Echocardiogram"
 HER2_EVIDENCE = "biomarkers: HER2 POSITIVE (IHC 3)"
 
 
-def clause_payload(status: str, clause_type: str = "INCLUSION", **fields: Any) -> dict[str, Any]:
+def clause_payload(
+    status: str,
+    clause_type: str = "INCLUSION",
+    criterion_id: str | None = "I1",
+    **fields: Any,
+) -> dict[str, Any]:
     return {
+        "criterion_id": criterion_id,
         "clause_type": str(clause_type),
         "criterion_text": "HER2-positive breast cancer",
         "status": str(status),
@@ -92,17 +98,33 @@ def assessment_payload(
     } | fields
 
 
-# Covers both clause types: an ELIGIBLE that evaluated no exclusion criterion would be capped.
+# Both payloads answer every item of evals.helpers.SYNTHETIC_CRITERIA once split:
+# I1 HER2-positive, I2 ECOG 0-1, I3 LVEF >= 50%, E1 active CNS metastases.
+ECOG_CLAUSE = clause_payload(
+    "SATISFIED",
+    criterion_id="I2",
+    criterion_text="ECOG 0-1",
+    patient_evidence="ecog_performance_status: 1",
+)
+CNS_CLAUSE = clause_payload(
+    "SATISFIED",
+    "EXCLUSION",
+    criterion_id="E1",
+    criterion_text="Active CNS metastases",
+    patient_evidence="imaging: brain MRI without metastases",
+)
 ELIGIBLE_PAYLOAD = assessment_payload(
     "ELIGIBLE",
     [
         clause_payload("SATISFIED"),
+        ECOG_CLAUSE,
         clause_payload(
             "SATISFIED",
-            "EXCLUSION",
-            criterion_text="Hemoglobin < 9 g/dL",
-            patient_evidence="lab_results: Hemoglobin 13.1 g/dL",
+            criterion_id="I3",
+            criterion_text=LVEF_CRITERION,
+            patient_evidence="imaging: LVEF 62% on echocardiogram",
         ),
+        CNS_CLAUSE,
     ],
 )
 # The model over-claims ELIGIBLE despite an unknown LVEF; the guardrail must cap it.
@@ -110,11 +132,14 @@ MISSING_LVEF_PAYLOAD = assessment_payload(
     "ELIGIBLE",
     [
         clause_payload("SATISFIED"),
+        ECOG_CLAUSE,
         clause_payload(
             "UNKNOWN_NEEDS_LABS",
+            criterion_id="I3",
             criterion_text=LVEF_CRITERION,
             patient_evidence="Not documented in chart",
         ),
+        CNS_CLAUSE,
     ],
     [LVEF_FLAG],
 )

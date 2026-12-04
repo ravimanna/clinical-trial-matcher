@@ -96,15 +96,51 @@ class ClauseStatus(StrEnum):
     UNKNOWN_NEEDS_LABS = "UNKNOWN_NEEDS_LABS"
 
 
+# The exact evidence text the reasoner must write when the chart holds nothing relevant.
+NOT_DOCUMENTED_EVIDENCE = "Not documented in chart"
+
+
+def cites_no_chart_evidence(patient_evidence: str) -> bool:
+    """True when the evidence is the "Not documented in chart" marker (case/period-tolerant)."""
+    return patient_evidence.strip().rstrip(".").casefold() == NOT_DOCUMENTED_EVIDENCE.casefold()
+
+
+class CriterionItem(BaseModel):
+    """One numbered top-level bullet of a trial's eligibility criteria (`I1`, `E3`, ...)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    criterion_id: str
+    clause_type: ClauseType
+    text: str
+
+
+def criteria_not_evaluated_flag(criterion_ids: list[str]) -> str:
+    return f"Criteria not evaluated: {', '.join(criterion_ids)}"
+
+
+CRITERIA_NOT_NUMBERED_FLAG = (
+    "Eligibility criteria could not be split into numbered items; completeness not checked"
+)
+
+
 class ClauseEvaluation(BaseModel):
     """One atomic inclusion/exclusion criterion judged against the patient chart."""
 
     model_config = ConfigDict(extra="forbid")
 
+    # Nullable with a default: matches stored before criteria were numbered have no ID.
+    criterion_id: str | None = Field(
+        default=None,
+        description=(
+            "ID of the numbered criterion this clause answers (e.g. I3, E1); null only when the "
+            "criteria were given as free text."
+        ),
+    )
     clause_type: ClauseType
     criterion_text: str = Field(min_length=1)
     status: ClauseStatus
-    # An explicit chart citation, or "Not documented in chart"; never an inferred value.
+    # An explicit chart citation, or NOT_DOCUMENTED_EVIDENCE; never an inferred value.
     patient_evidence: str = Field(min_length=1)
 
 
@@ -134,6 +170,17 @@ class TrialClinicalAssessment(BaseModel):
 
     @model_validator(mode="after")
     def _apply_clinical_safety_guardrail(self) -> "TrialClinicalAssessment":
+        # A clause decided without chart evidence is a guess, whichever way it went: a VIOLATED
+        # one wrongly sinks the whole verdict (false negative), a SATISFIED one wrongly clears a
+        # criterion (false positive). Absence of a record decides nothing, so it stays unknown.
+        # Applied here, on the LLM output contract, not on ClauseEvaluation, which also reads
+        # back stored matches that must be shown exactly as they were evaluated and audited.
+        for clause in self.clause_evaluations:
+            if clause.status is not ClauseStatus.UNKNOWN_NEEDS_LABS and cites_no_chart_evidence(
+                clause.patient_evidence
+            ):
+                clause.status = ClauseStatus.UNKNOWN_NEEDS_LABS
+
         # The LLM's own overall verdict is never trusted over its clause findings. A false-positive
         # ELIGIBLE could route a patient to enrollment while a violated exclusion or an unperformed
         # required test (labs, LVEF, imaging) is unresolved, so the verdict is capped
@@ -163,9 +210,32 @@ class TrialCriteriaContext(BaseModel):
     brief_title: str
     conditions: list[str] = Field(default_factory=list)
     eligibility_criteria_raw: str | None = None
+    # The criteria split into numbered bullets; empty when the text could not be split. When
+    # present, these replace the raw text in the LLM payload and define required coverage.
+    criteria: list[CriterionItem] = Field(default_factory=list)
     min_age_years: int | None = None
     max_age_years: int | None = None
     sex: str
+
+
+class StudyEvaluationRecord(BaseModel):
+    """The trial facts an evaluation relies on: the hard-rule inputs (status, age limits, sex)
+    and what the model is shown (title, conditions, criteria text).
+
+    Built from a `Study` row or from its STUDY_INGESTED audit snapshot; the two must agree, so a
+    match can reference the trial version it judged instead of copying it.
+    """
+
+    model_config = ConfigDict(from_attributes=True, frozen=True)
+
+    nct_id: str
+    brief_title: str
+    overall_status: str
+    conditions: list[str] = Field(default_factory=list)
+    eligibility_criteria_raw: str | None = None
+    sex: str
+    min_age_years: int | None = None
+    max_age_years: int | None = None
 
 
 class PatientClinicalContext(BaseModel):
@@ -221,6 +291,13 @@ class TrialMatchUpsertInput(BaseModel):
     llm_model: str | None = None
     force_llm: bool = False
     evaluated_at: datetime
+    evaluated_criteria: list[dict[str, Any]] = Field(default_factory=list)
+    evaluated_criteria_raw: str | None = None
+    evaluated_criteria_sha256: str | None = None
+    evaluated_patient_audit_entry_id: uuid.UUID | None = None
+    evaluated_patient_sha256: str | None = None
+    evaluated_study_audit_entry_id: uuid.UUID | None = None
+    evaluated_study_sha256: str | None = None
 
 
 class ReviewStatus(StrEnum):
@@ -281,6 +358,101 @@ class TrialMatchSummaryRead(BaseModel):
 class TrialMatchRead(TrialMatchSummaryRead):
     summary_rationale: str
     clause_evaluations: list[ClauseEvaluation] = Field(default_factory=list)
+    # What the AI was actually asked, frozen at evaluation time: the trial's text may be
+    # re-ingested and renumbered later, and clause criterion_ids refer to this list.
+    evaluated_criteria: list[CriterionItem] = Field(
+        default_factory=list,
+        description=(
+            "The numbered criteria sent to the model (IDs referenced by clause_evaluations and "
+            "'Criteria not evaluated' flags). Empty when no model ran, when the text could not "
+            "be numbered (see evaluated_criteria_raw), or for matches stored before this field."
+        ),
+    )
+    evaluated_criteria_raw: str | None = Field(
+        default=None,
+        description="The free-text criteria sent to the model when they could not be numbered.",
+    )
+    evaluated_criteria_sha256: str | None = Field(
+        default=None,
+        description=(
+            "SHA-256 of the trial's eligibility criteria text as evaluated; compare with the "
+            "current text to tell whether the criteria changed since. Null when no model ran."
+        ),
+    )
+    evaluated_patient_audit_entry_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "The PATIENT_SEEDED audit entry holding the chart version this evaluation used "
+            "(hard rules and, if it ran, the model). Null when that version could not be "
+            "matched, or for matches stored before it was recorded."
+        ),
+    )
+    evaluated_patient_sha256: str | None = Field(
+        default=None,
+        description="SHA-256 of the patient data the evaluation used (as sent to the model).",
+    )
+    evaluated_study_audit_entry_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "The STUDY_INGESTED audit entry holding the trial version this evaluation used. "
+            "Null when that version could not be matched, or for matches stored before it was "
+            "recorded."
+        ),
+    )
+    evaluated_study_sha256: str | None = Field(
+        default=None,
+        description="SHA-256 of the trial facts the evaluation used (StudyEvaluationRecord).",
+    )
+
+
+class TrialMatchDetailRead(TrialMatchRead):
+    """One match for review: the chart as the model saw it, and what has changed since.
+
+    The base fields come from the ORM row; the resolved ones default empty and are filled in by
+    the service (they are not columns).
+    """
+
+    evaluated_patient_chart: PatientClinicalContext | None = Field(
+        default=None,
+        description=(
+            "The patient data the evaluation used, rebuilt from the referenced audit entry. "
+            "Null when no chart version is referenced."
+        ),
+    )
+    evaluated_patient_chart_verified: bool = Field(
+        default=False,
+        description=(
+            "True only when the referenced audit entry passes its own integrity check and the "
+            "rebuilt chart reproduces evaluated_patient_sha256."
+        ),
+    )
+    evaluated_study: StudyEvaluationRecord | None = Field(
+        default=None,
+        description=(
+            "The trial facts the evaluation used (status, age limits, sex, title, conditions, "
+            "criteria text), rebuilt from the referenced audit entry. Null when no trial "
+            "version is referenced."
+        ),
+    )
+    evaluated_study_verified: bool = Field(
+        default=False,
+        description=(
+            "True only when the referenced audit entry passes its own integrity check and the "
+            "rebuilt record reproduces evaluated_study_sha256."
+        ),
+    )
+    criteria_changed_since_evaluation: bool | None = Field(
+        default=None,
+        description="Whether the trial's criteria text differs now. Null when no model ran.",
+    )
+    patient_chart_changed_since_evaluation: bool | None = Field(
+        default=None,
+        description="Whether the patient's chart differs now. Null when not recorded.",
+    )
+    study_changed_since_evaluation: bool | None = Field(
+        default=None,
+        description="Whether any of the trial facts used differ now. Null when not recorded.",
+    )
 
 
 class PaginatedTrialMatchesResponse(Page[TrialMatchSummaryRead]):

@@ -11,19 +11,27 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from app.clients.llm_clinical_reasoner import _SYSTEM_PROMPT
 from app.core.exceptions import ExternalIntegrationError
 from app.core.logging import StructuredJsonFormatter
 from app.schemas.eligibility import (
     CLAUSE_COVERAGE_FLAGS,
+    CRITERIA_NOT_NUMBERED_FLAG,
+    NOT_DOCUMENTED_EVIDENCE,
+    ClauseEvaluation,
     ClauseStatus,
     ClauseType,
     EligibilityStatus,
     PatientClinicalContext,
     TrialClinicalAssessment,
     TrialCriteriaContext,
+    criteria_not_evaluated_flag,
 )
+from app.services.eligibility_criteria import split_eligibility_criteria
 from evals.ctgov_fakes import ScriptedTransport
 from evals.openai_fakes import (
+    CNS_CLAUSE,
+    ECOG_CLAUSE,
     ELIGIBLE_PAYLOAD,
     HER2_EVIDENCE,
     LVEF_CRITERION,
@@ -50,6 +58,7 @@ TRIAL = TrialCriteriaContext(
     brief_title="Synthetic Study of Drug X in HER2+ Breast Cancer",
     conditions=["HER2-positive Breast Cancer"],
     eligibility_criteria_raw=CRITERIA,
+    criteria=split_eligibility_criteria(CRITERIA),
     min_age_years=18,
     max_age_years=75,
     sex="FEMALE",
@@ -203,6 +212,83 @@ def test_assessment_contract_rejects_malformed_output(payload: dict[str, Any]) -
         TrialClinicalAssessment.model_validate(payload)
 
 
+# --- Evidence consistency (clauses decided without chart evidence) ----------------------------
+
+UNDOCUMENTED_VARIANTS = [
+    NOT_DOCUMENTED_EVIDENCE,
+    "not documented in chart.",
+    "  Not Documented In Chart  ",
+]
+
+
+@pytest.mark.parametrize("evidence", UNDOCUMENTED_VARIANTS)
+def test_violated_clause_without_evidence_becomes_unknown_not_ineligible(evidence: str) -> None:
+    # Live gpt-4o-mini failure: HER2+ patient sunk by a VIOLATED clause citing no evidence.
+    clauses = [
+        clause_payload(ClauseStatus.SATISFIED),
+        clause_payload(ClauseStatus.VIOLATED, "EXCLUSION", patient_evidence=evidence),
+    ]
+
+    result = TrialClinicalAssessment.model_validate(
+        assessment_payload(EligibilityStatus.INELIGIBLE, clauses)
+    )
+
+    assert result.clause_evaluations[1].status is ClauseStatus.UNKNOWN_NEEDS_LABS
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+
+
+@pytest.mark.parametrize("evidence", UNDOCUMENTED_VARIANTS)
+def test_satisfied_clause_without_evidence_cannot_support_eligible(evidence: str) -> None:
+    clauses = [
+        clause_payload(ClauseStatus.SATISFIED),
+        clause_payload(ClauseStatus.SATISFIED, "EXCLUSION", patient_evidence=evidence),
+    ]
+
+    result = TrialClinicalAssessment.model_validate(
+        assessment_payload(EligibilityStatus.ELIGIBLE, clauses)
+    )
+
+    assert result.clause_evaluations[1].status is ClauseStatus.UNKNOWN_NEEDS_LABS
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+
+
+def test_evidenced_violation_still_forces_ineligible_alongside_an_unevidenced_one() -> None:
+    clauses = [
+        clause_payload(ClauseStatus.VIOLATED, patient_evidence="conditions: metastatic"),
+        clause_payload(ClauseStatus.VIOLATED, patient_evidence=NOT_DOCUMENTED_EVIDENCE),
+    ]
+
+    result = TrialClinicalAssessment.model_validate(
+        assessment_payload(EligibilityStatus.INELIGIBLE, clauses)
+    )
+
+    assert [c.status for c in result.clause_evaluations] == [
+        ClauseStatus.VIOLATED,
+        ClauseStatus.UNKNOWN_NEEDS_LABS,
+    ]
+    assert result.overall_status is EligibilityStatus.INELIGIBLE
+
+
+def test_evidence_that_merely_mentions_the_marker_is_left_alone() -> None:
+    evidence = f"{NOT_DOCUMENTED_EVIDENCE}: brain MRI; conditions: metastatic"
+    clauses = [clause_payload(ClauseStatus.VIOLATED, patient_evidence=evidence)]
+
+    result = TrialClinicalAssessment.model_validate(
+        assessment_payload(EligibilityStatus.INELIGIBLE, clauses)
+    )
+
+    assert result.clause_evaluations[0].status is ClauseStatus.VIOLATED
+
+
+def test_stored_clause_reads_are_never_rewritten() -> None:
+    # Matches already evaluated and audited must read back exactly as stored.
+    clause = ClauseEvaluation.model_validate(
+        clause_payload(ClauseStatus.VIOLATED, patient_evidence=NOT_DOCUMENTED_EVIDENCE)
+    )
+
+    assert clause.status is ClauseStatus.VIOLATED
+
+
 # --- Reasoner happy paths ---------------------------------------------------------------------
 
 
@@ -212,7 +298,7 @@ async def test_clear_match_is_eligible_and_request_is_deterministic_and_minimal(
     result = await fake_reasoner(transport).assess(TRIAL, PT_001)
 
     assert result.overall_status is EligibilityStatus.ELIGIBLE
-    assert len(result.clause_evaluations) == 2
+    assert len(result.clause_evaluations) == 4
     (request,) = transport.requests
     body = json.loads(request.content)
     assert body["model"] == TEST_MODEL
@@ -220,7 +306,14 @@ async def test_clear_match_is_eligible_and_request_is_deterministic_and_minimal(
     assert body["response_format"]["type"] == "json_schema"
     assert body["response_format"]["json_schema"]["strict"] is True
     user_payload = json.loads(body["messages"][1]["content"])
-    assert user_payload["trial"]["eligibility_criteria_raw"] == CRITERIA
+    # Numbered items replace the raw text, so the model answers exactly what is checked.
+    assert [c["criterion_id"] for c in user_payload["trial"]["criteria"]] == [
+        "I1",
+        "I2",
+        "I3",
+        "E1",
+    ]
+    assert "eligibility_criteria_raw" not in user_payload["trial"]
     assert user_payload["patient"]["patient_id"] == "SYNTH-PT-001"
     # Data minimization: location never leaves the service.
     assert not {"city", "zip_code", "latitude", "longitude"} & user_payload["patient"].keys()
@@ -233,6 +326,28 @@ async def test_missing_lvef_is_coerced_to_potentially_eligible() -> None:
 
     assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
     assert result.missing_information_flags == [LVEF_FLAG]
+
+
+async def test_unevidenced_violation_from_the_model_is_corrected_end_to_end() -> None:
+    # The live false negative, replayed through the real SDK parse path.
+    payload = assessment_payload(
+        EligibilityStatus.INELIGIBLE,
+        [
+            clause_payload(ClauseStatus.VIOLATED, patient_evidence=NOT_DOCUMENTED_EVIDENCE),
+            clause_payload(ClauseStatus.SATISFIED, "EXCLUSION"),
+        ],
+    )
+    transport = ScriptedTransport(chat_completion_response(payload))
+
+    result = await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+    assert result.clause_evaluations[0].status is ClauseStatus.UNKNOWN_NEEDS_LABS
+
+
+def test_system_prompt_states_the_evidence_rule_with_the_exact_marker() -> None:
+    assert f'write exactly "{NOT_DOCUMENTED_EVIDENCE}"' in _SYSTEM_PROMPT
+    assert "SATISFIED and VIOLATED require cited chart evidence" in _SYSTEM_PROMPT
 
 
 # --- Reasoner failure taxonomy ----------------------------------------------------------------
@@ -318,8 +433,10 @@ async def test_success_log_carries_telemetry_but_no_clinical_values(
     assert payload["patient_id"] == "SYNTH-PT-002"
     assert payload["reasoning_model"] == TEST_MODEL
     assert payload["eligibility_overall_status"] == "POTENTIALLY_ELIGIBLE"
-    assert payload["clause_count"] == 2
+    assert payload["clause_count"] == 4
     assert payload["missing_flag_count"] == 1
+    assert (payload["criteria_count"], payload["criteria_retried_count"]) == (4, 0)
+    assert payload["criteria_unevaluated_count"] == 0
     assert payload["latency_ms"] >= 0
     assert _leaked_sentinels([record]) == []
 
@@ -346,3 +463,148 @@ def test_privacy_check_detects_a_leaky_log_record() -> None:
     leaky.lab_value = "Hemoglobin 13.1"
 
     assert _leaked_sentinels([leaky]) == ["13.1", "Hemoglobin"]
+
+
+# --- Criteria coverage (numbered items the model skipped) -------------------------------------
+
+# A first pass that answers I1 and I2 but skips I3 (LVEF) and E1 (CNS metastases).
+PARTIAL_FIRST_PASS = assessment_payload(
+    EligibilityStatus.ELIGIBLE, [clause_payload(ClauseStatus.SATISFIED), ECOG_CLAUSE]
+)
+LVEF_SATISFIED = clause_payload(
+    ClauseStatus.SATISFIED,
+    criterion_id="I3",
+    criterion_text=LVEF_CRITERION,
+    patient_evidence="imaging: LVEF 62% on echocardiogram",
+)
+
+
+def _follow_up(*clauses: dict[str, Any]) -> httpx.Response:
+    return chat_completion_response(
+        assessment_payload(EligibilityStatus.ELIGIBLE, list(clauses), summary_rationale="Checked.")
+    )
+
+
+def _criteria_ids_sent(request: httpx.Request) -> list[str]:
+    user_payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+    return [item["criterion_id"] for item in user_payload["trial"]["criteria"]]
+
+
+async def test_skipped_criteria_are_asked_again_and_merged() -> None:
+    transport = ScriptedTransport(
+        chat_completion_response(PARTIAL_FIRST_PASS), _follow_up(LVEF_SATISFIED, CNS_CLAUSE)
+    )
+
+    result = await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    first, follow_up = transport.requests
+    assert _criteria_ids_sent(first) == ["I1", "I2", "I3", "E1"]
+    assert _criteria_ids_sent(follow_up) == ["I3", "E1"]  # only what was skipped
+    assert [c.criterion_id for c in result.clause_evaluations] == ["I1", "I2", "I3", "E1"]
+    # The inclusion-only first pass was capped with "No exclusion criteria were evaluated";
+    # once E1 is answered that cap and flag are stale and must not survive the merge.
+    assert result.missing_information_flags == []
+    assert result.overall_status is EligibilityStatus.ELIGIBLE
+    assert "Follow-up on criteria skipped in the first pass (E1, I3)" in result.summary_rationale
+
+
+async def test_a_violation_found_by_the_follow_up_decides_the_verdict() -> None:
+    # The live failure: the decisive requirement was skipped, so the first pass looked clean.
+    violated = clause_payload(
+        ClauseStatus.VIOLATED,
+        criterion_id="I3",
+        criterion_text=LVEF_CRITERION,
+        patient_evidence="imaging: LVEF 38% on echocardiogram",
+    )
+    transport = ScriptedTransport(
+        chat_completion_response(PARTIAL_FIRST_PASS), _follow_up(violated, CNS_CLAUSE)
+    )
+
+    result = await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    assert result.overall_status is EligibilityStatus.INELIGIBLE
+
+
+async def test_criteria_still_skipped_after_the_follow_up_are_flagged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=REASONER_LOGGER)
+    transport = ScriptedTransport(
+        chat_completion_response(PARTIAL_FIRST_PASS), _follow_up(LVEF_SATISFIED)
+    )
+
+    result = await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+    assert criteria_not_evaluated_flag(["E1"]) in result.missing_information_flags
+    (record,) = [r for r in caplog.records if r.message == "clinical_reasoning.completed"]
+    assert (record.criteria_retried_count, record.criteria_unevaluated_count) == (2, 1)  # type: ignore[attr-defined]
+
+
+async def test_failed_follow_up_keeps_the_first_answer_and_flags_the_gap(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger=REASONER_LOGGER)
+    transport = ScriptedTransport(
+        chat_completion_response(PARTIAL_FIRST_PASS),
+        openai_error_response(500, "server_error", UPSTREAM_SECRET),
+    )
+
+    result = await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+    assert criteria_not_evaluated_flag(["I3", "E1"]) in result.missing_information_flags
+    assert any(r.message == "clinical_reasoning.coverage_retry_failed" for r in caplog.records)
+
+
+async def test_follow_up_answers_to_items_not_asked_are_ignored() -> None:
+    # A re-judged I1 must not override (or duplicate) the first pass's answer.
+    rejudged_i1 = clause_payload(ClauseStatus.VIOLATED, patient_evidence="conditions: metastatic")
+    transport = ScriptedTransport(
+        chat_completion_response(PARTIAL_FIRST_PASS),
+        _follow_up(rejudged_i1, LVEF_SATISFIED, CNS_CLAUSE),
+    )
+
+    result = await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    assert [c.criterion_id for c in result.clause_evaluations] == ["I1", "I2", "I3", "E1"]
+    assert result.overall_status is EligibilityStatus.ELIGIBLE
+
+
+async def test_criterion_ids_are_matched_case_insensitively() -> None:
+    lowercase = assessment_payload(
+        EligibilityStatus.ELIGIBLE,
+        [
+            clause_payload(ClauseStatus.SATISFIED, criterion_id="i1"),
+            ECOG_CLAUSE | {"criterion_id": " i2 "},
+            LVEF_SATISFIED | {"criterion_id": "i3"},
+            CNS_CLAUSE | {"criterion_id": "e1"},
+        ],
+    )
+    transport = ScriptedTransport(chat_completion_response(lowercase))
+
+    result = await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    assert len(transport.requests) == 1
+    assert result.overall_status is EligibilityStatus.ELIGIBLE
+
+
+async def test_unnumbered_criteria_fall_back_to_free_text_and_are_flagged() -> None:
+    free_text_trial = TRIAL.model_copy(update={"criteria": []})
+    unnumbered = assessment_payload(
+        EligibilityStatus.ELIGIBLE,
+        [
+            clause_payload(ClauseStatus.SATISFIED, criterion_id=None),
+            CNS_CLAUSE | {"criterion_id": None},
+        ],
+    )
+    transport = ScriptedTransport(chat_completion_response(unnumbered))
+
+    result = await fake_reasoner(transport).assess(free_text_trial, PT_001)
+
+    (request,) = transport.requests
+    trial_payload = json.loads(json.loads(request.content)["messages"][1]["content"])["trial"]
+    assert trial_payload["eligibility_criteria_raw"] == CRITERIA
+    assert "criteria" not in trial_payload
+    assert result.missing_information_flags == [CRITERIA_NOT_NUMBERED_FLAG]
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE

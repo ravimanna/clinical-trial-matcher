@@ -13,14 +13,46 @@ from app.models.trial_match import TrialMatch
 from app.repositories.pagination import paginate
 from app.schemas.eligibility import EligibilityStatus, TrialMatchUpsertInput
 
-# Summary pages omit the rationale and clause list; raiseload makes accidental access fail loudly.
+# Summary pages omit the rationale, clause list and evaluated criteria (several KB per row);
+# raiseload makes accidental access fail loudly.
 _SUMMARY_ONLY = [
     defer(TrialMatch.summary_rationale, raiseload=True),
     defer(TrialMatch.clause_evaluations, raiseload=True),
+    defer(TrialMatch.evaluated_criteria, raiseload=True),
+    defer(TrialMatch.evaluated_criteria_raw, raiseload=True),
 ]
 
 
-def _with_parent_keys(stmt: Select[TrialMatch]) -> Select[TrialMatch]:
+# Natural keys and title for the DTOs; `updated_at` / `last_synced_at` feed `is_stale`.
+_PATIENT_KEYS = (SyntheticPatient.patient_id, SyntheticPatient.updated_at)
+_STUDY_KEYS = (Study.nct_id, Study.brief_title, Study.last_synced_at)
+# A single-match detail also compares the current chart and criteria text with what was
+# evaluated: exactly the PatientClinicalContext fields (still no location) and the criteria.
+_PATIENT_CHART = (
+    SyntheticPatient.age_years,
+    SyntheticPatient.sex,
+    SyntheticPatient.conditions,
+    SyntheticPatient.biomarkers,
+    SyntheticPatient.lab_results,
+    SyntheticPatient.medications,
+    SyntheticPatient.ecog_performance_status,
+)
+
+
+# Likewise the StudyEvaluationRecord columns (the hard-rule inputs and what the model is shown).
+_STUDY_FACTS = (
+    Study.overall_status,
+    Study.conditions,
+    Study.eligibility_criteria_raw,
+    Study.sex,
+    Study.min_age_years,
+    Study.max_age_years,
+)
+
+
+def _with_parent_keys(
+    stmt: Select[TrialMatch], *, with_current_inputs: bool = False
+) -> Select[TrialMatch]:
     """Join the patient and study, loading only the columns the read DTOs need.
 
     Natural keys and title are exposed; the patient's `updated_at` and study's `last_synced_at`
@@ -35,10 +67,10 @@ def _with_parent_keys(stmt: Select[TrialMatch]) -> Select[TrialMatch]:
         .join(TrialMatch.study)
         .options(
             contains_eager(TrialMatch.synthetic_patient).load_only(
-                SyntheticPatient.patient_id, SyntheticPatient.updated_at, raiseload=True
+                *_PATIENT_KEYS, *(_PATIENT_CHART if with_current_inputs else ()), raiseload=True
             ),
             contains_eager(TrialMatch.study)
-            .load_only(Study.nct_id, Study.brief_title, Study.last_synced_at, raiseload=True)
+            .load_only(*_STUDY_KEYS, *(_STUDY_FACTS if with_current_inputs else ()), raiseload=True)
             .raiseload(Study.study_facilities),
         )
     )
@@ -85,6 +117,15 @@ class TrialMatchRepository:
             _with_parent_keys(select(TrialMatch)).where(
                 TrialMatch.synthetic_patient_id == synthetic_patient_id,
                 TrialMatch.study_id == study_id,
+            )
+        )
+
+    async def get_detail(self, match_id: uuid.UUID) -> TrialMatch | None:
+        """One match with its full detail plus the patient's current chart and the study's
+        current facts, for comparison with what was evaluated."""
+        return await self._session.scalar(
+            _with_parent_keys(select(TrialMatch), with_current_inputs=True).where(
+                TrialMatch.id == match_id
             )
         )
 

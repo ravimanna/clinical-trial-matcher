@@ -4,7 +4,9 @@ Each test runs in the conftest per-test transaction; `commit()` only releases a 
 """
 
 import asyncio
+import json
 import logging
+import uuid
 from typing import Any
 
 import pytest
@@ -17,6 +19,7 @@ from app.core.logging import StructuredJsonFormatter
 from app.models import AuditLog, TrialMatch
 from app.repositories import (
     AuditLogRepository,
+    FacilityRepository,
     StudyRepository,
     SyntheticPatientRepository,
     TrialMatchRepository,
@@ -27,22 +30,36 @@ from app.schemas import (
     EligibilityEvaluateRequest,
     EligibilityStatus,
     MissingDemographic,
+    PatientClinicalContext,
     PreFilterExclusionReason,
     PreFilterResult,
     ReviewStatus,
+    StudyEvaluationRecord,
+    StudyIngestRequest,
     SyntheticPatientUpsertInput,
     TrialClinicalAssessment,
+    TrialMatchRead,
 )
 from app.schemas.eligibility import CRITERIA_UNAVAILABLE_FLAG
-from app.services import EligibilityService
+from app.services import EligibilityService, StudyService, SyntheticPatientService
+from app.services.eligibility_criteria import criteria_text_sha256
 from app.services.eligibility_service import (
     CRITERIA_UNAVAILABLE_REASON,
     MISSING_DEMOGRAPHICS_REASON,
     hold_prefilter_exclusion,
+    record_sha256,
 )
-from evals.ctgov_fakes import ScriptedTransport
+from evals.audit_tampering import tamper_with_snapshot
+from evals.ctgov_fakes import (
+    ScriptedTransport,
+    SleepSpy,
+    ctgov_page,
+    ctgov_study,
+    fake_ctgov_client,
+)
 from evals.helpers import (
     FEMALE_STUDY_NCT_ID,
+    SYNTHETIC_CRITERIA,
     count_rows,
     eligibility_study,
     load_core_scenarios,
@@ -146,7 +163,7 @@ async def test_force_llm_runs_reasoning_but_holds_the_prefilter_exclusion(
         TEST_MODEL,
         False,
     )
-    assert len(result.clause_evaluations) == 2
+    assert len(result.clause_evaluations) == 4
     assert result.summary_rationale.startswith("Held INELIGIBLE by the deterministic pre-filter")
     (entry,) = await _audit_entries(db_session)
     assert entry.reason_for_change is not None and "forced" in entry.reason_for_change
@@ -310,6 +327,24 @@ async def test_clear_match_persists_eligible_with_clause_citations(
     assert stored.llm_model == TEST_MODEL
 
 
+async def test_stored_criteria_are_numbered_for_the_reasoner(db_session: AsyncSession) -> None:
+    await seed_eligibility_fixtures(db_session)
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+
+    await _service(db_session, fake_reasoner(transport)).evaluate_pair(
+        _request("SYNTH-PT-001"), COORDINATOR
+    )
+
+    (request,) = transport.requests
+    trial = json.loads(json.loads(request.content)["messages"][1]["content"])["trial"]
+    assert [(c["criterion_id"], c["text"]) for c in trial["criteria"]] == [
+        ("I1", "HER2-positive breast cancer"),
+        ("I2", "ECOG 0-1"),
+        ("I3", "LVEF >= 50%"),
+        ("E1", "Active CNS metastases"),
+    ]
+
+
 async def test_missing_lvef_persists_potentially_eligible_with_flags(
     db_session: AsyncSession,
 ) -> None:
@@ -454,3 +489,328 @@ def test_failed_prefilter_holds_ineligible_and_keeps_clause_analysis() -> None:
     assert held.overall_status is EligibilityStatus.INELIGIBLE
     assert held.clause_evaluations == _llm_eligible().clause_evaluations
     assert "SEX_MISMATCH" in held.summary_rationale
+
+
+# --- Evaluated criteria are frozen with the match ---------------------------------------------
+
+UNNUMBERED_NCT_ID = "NCT09990004"
+PARAGRAPH_CRITERIA = "Adults with HER2-positive disease and adequate cardiac function may enrol."
+
+
+async def _stored_match(session: AsyncSession) -> TrialMatch:
+    stored = await session.scalar(select(TrialMatch).execution_options(populate_existing=True))
+    assert stored is not None
+    return stored
+
+
+async def test_llm_evaluation_freezes_the_numbered_criteria_and_text_digest(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+
+    result = await _service(db_session, fake_reasoner(transport)).evaluate_pair(
+        _request("SYNTH-PT-001"), COORDINATOR
+    )
+
+    expected = [
+        {"criterion_id": "I1", "clause_type": "INCLUSION", "text": "HER2-positive breast cancer"},
+        {"criterion_id": "I2", "clause_type": "INCLUSION", "text": "ECOG 0-1"},
+        {"criterion_id": "I3", "clause_type": "INCLUSION", "text": "LVEF >= 50%"},
+        {"criterion_id": "E1", "clause_type": "EXCLUSION", "text": "Active CNS metastases"},
+    ]
+    stored = await _stored_match(db_session)
+    assert stored.evaluated_criteria == expected
+    assert stored.evaluated_criteria_raw is None  # numbered, so the list is the record
+    assert stored.evaluated_criteria_sha256 == criteria_text_sha256(SYNTHETIC_CRITERIA)
+    # Part of the response, and so of the tamper-evident audit snapshot.
+    assert [c.model_dump(mode="json") for c in result.evaluated_criteria] == expected
+    (entry,) = await _audit_entries(db_session)
+    assert entry.payload_snapshot["evaluated_criteria"] == expected
+    assert entry.payload_snapshot["evaluated_criteria_sha256"] == stored.evaluated_criteria_sha256
+
+
+async def test_unnumbered_criteria_are_frozen_as_the_raw_text_sent(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    await StudyRepository(db_session).upsert_study(
+        eligibility_study(UNNUMBERED_NCT_ID, eligibility_criteria_raw=PARAGRAPH_CRITERIA),
+        facilities_by_key={},
+    )
+    await db_session.commit()
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+
+    await _service(db_session, fake_reasoner(transport)).evaluate_pair(
+        EligibilityEvaluateRequest(patient_id="SYNTH-PT-001", nct_id=UNNUMBERED_NCT_ID),
+        COORDINATOR,
+    )
+
+    stored = await _stored_match(db_session)
+    assert stored.evaluated_criteria == []
+    assert stored.evaluated_criteria_raw == PARAGRAPH_CRITERIA
+    assert stored.evaluated_criteria_sha256 == criteria_text_sha256(PARAGRAPH_CRITERIA)
+
+
+async def test_prefilter_only_evaluation_records_no_evaluated_criteria(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+
+    result = await _service(db_session, reasoner=None).evaluate_pair(
+        _request("SYNTH-PT-006"), COORDINATOR
+    )
+
+    stored = await _stored_match(db_session)
+    assert (stored.evaluated_criteria, stored.evaluated_criteria_raw) == ([], None)
+    assert stored.evaluated_criteria_sha256 is None
+    assert result.evaluated_criteria == []
+
+
+async def test_reingested_criteria_leave_the_stored_record_intact(
+    db_session: AsyncSession,
+) -> None:
+    # The motivating case: re-ingestion overwrites the study's text and renumbers it.
+    await seed_eligibility_fixtures(db_session)
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+    await _service(db_session, fake_reasoner(transport)).evaluate_pair(
+        _request("SYNTH-PT-001"), COORDINATOR
+    )
+    await db_session.commit()
+    revised = "Inclusion Criteria:\n* Age 18-70\n* HER2-positive breast cancer\n"
+
+    await StudyRepository(db_session).upsert_study(
+        eligibility_study(FEMALE_STUDY_NCT_ID, eligibility_criteria_raw=revised),
+        facilities_by_key={},
+    )
+    await db_session.commit()
+
+    stored = await _stored_match(db_session)
+    assert stored.evaluated_criteria[0] == {
+        "criterion_id": "I1",
+        "clause_type": "INCLUSION",
+        "text": "HER2-positive breast cancer",  # what I1 meant when it was evaluated
+    }
+    assert stored.evaluated_criteria_sha256 == criteria_text_sha256(SYNTHETIC_CRITERIA)
+    assert stored.evaluated_criteria_sha256 != criteria_text_sha256(revised)
+
+
+# --- Patient chart referenced from the audit ledger -------------------------------------------
+
+
+def _ctgov_female_study(**protocol_changes: str) -> dict[str, Any]:
+    """The female-only fixture study as ClinicalTrials.gov would return it."""
+    study = ctgov_study(FEMALE_STUDY_NCT_ID, eligibilityCriteria=SYNTHETIC_CRITERIA)
+    study["protocolSection"]["statusModule"].update(protocol_changes)
+    return study
+
+
+async def _ingest_audited(session: AsyncSession, study: dict[str, Any]) -> None:
+    transport = ScriptedTransport(ctgov_page(study))
+    await StudyService(
+        fake_ctgov_client(transport, SleepSpy()),
+        StudyRepository(session),
+        FacilityRepository(session),
+        AuditLogRepository(session),
+    ).ingest_studies(StudyIngestRequest(), actor_id="system", actor_role="INGESTION_SERVICE")
+    await session.commit()
+
+
+async def _seed_audited(session: AsyncSession) -> None:
+    """Fixtures, then the core charts and the female-only study written the production way
+    (audited seed and ingestion), so the ledger holds the versions evaluations reference."""
+    await seed_eligibility_fixtures(session)
+    await SyntheticPatientService(
+        SyntheticPatientRepository(session), AuditLogRepository(session)
+    ).seed(load_core_scenarios(), COORDINATOR)
+    await session.commit()
+    await _ingest_audited(session, _ctgov_female_study())
+
+
+async def _latest_chart_entry(session: AsyncSession, patient_id: str) -> AuditLog:
+    entry = await AuditLogRepository(session).latest_event(
+        entity_type="synthetic_patient", entity_id=patient_id, action="PATIENT_SEEDED"
+    )
+    assert entry is not None
+    return entry
+
+
+async def _evaluate_pt001(session: AsyncSession) -> TrialMatchRead:
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+    return await _service(session, fake_reasoner(transport)).evaluate_pair(
+        _request("SYNTH-PT-001"), COORDINATOR
+    )
+
+
+async def test_llm_evaluation_references_the_audited_chart_version(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_audited(db_session)
+    chart_entry = await _latest_chart_entry(db_session, "SYNTH-PT-001")
+
+    result = await _evaluate_pt001(db_session)
+
+    patient = await SyntheticPatientRepository(db_session).get_by_patient_id("SYNTH-PT-001")
+    sent = PatientClinicalContext.model_validate(patient)
+    assert result.evaluated_patient_audit_entry_id == chart_entry.id
+    assert result.evaluated_patient_sha256 == record_sha256(sent)
+    # The evaluation's own audit entry binds the verdict to that chart version by reference;
+    # the chart itself is not copied into it.
+    (match_entry,) = [e for e in await _audit_entries(db_session) if e.action == "MATCH_EVALUATED"]
+    assert match_entry.payload_snapshot["evaluated_patient_audit_entry_id"] == str(chart_entry.id)
+    assert "lab_results" not in json.dumps(match_entry.payload_snapshot)
+
+
+async def test_detail_shows_the_chart_as_evaluated_after_a_reseed(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_audited(db_session)
+    result = await _evaluate_pt001(db_session)
+    await db_session.commit()
+    reseed = load_core_scenarios()
+    pt001 = reseed.patients[0]
+    assert pt001.patient_id == "SYNTH-PT-001"
+    reseed.patients = [pt001.model_copy(update={"medications": ["new-synthetic-drug"]})]
+    await SyntheticPatientService(
+        SyntheticPatientRepository(db_session), AuditLogRepository(db_session)
+    ).seed(reseed, COORDINATOR)
+    await db_session.commit()
+
+    detail = await _service(db_session, reasoner=None).get_match(result.id)
+
+    assert detail.evaluated_patient_chart is not None
+    assert "new-synthetic-drug" not in detail.evaluated_patient_chart.medications
+    assert detail.evaluated_patient_chart.medications == pt001.medications
+    assert detail.evaluated_patient_chart_verified is True
+    assert detail.patient_chart_changed_since_evaluation is True
+    assert detail.criteria_changed_since_evaluation is False
+
+
+async def test_detail_marks_a_tampered_chart_entry_as_unverified(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_audited(db_session)
+    result = await _evaluate_pt001(db_session)
+    await db_session.commit()
+    assert result.evaluated_patient_audit_entry_id is not None
+
+    await tamper_with_snapshot(db_session, result.evaluated_patient_audit_entry_id)
+    detail = await _service(db_session, reasoner=None).get_match(result.id)
+
+    assert detail.evaluated_patient_chart_verified is False
+
+
+async def test_unaudited_chart_is_fingerprinted_but_left_unreferenced(
+    db_session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    # seed_eligibility_fixtures writes charts without the audit, as no production path may.
+    caplog.set_level(logging.WARNING, logger="app.services.eligibility_service")
+    await seed_eligibility_fixtures(db_session)
+
+    result = await _evaluate_pt001(db_session)
+    detail = await _service(db_session, reasoner=None).get_match(result.id)
+
+    assert result.evaluated_patient_audit_entry_id is None
+    assert result.evaluated_patient_sha256 is not None
+    assert (detail.evaluated_patient_chart, detail.evaluated_patient_chart_verified) == (
+        None,
+        False,
+    )
+    assert detail.patient_chart_changed_since_evaluation is False
+    assert any(r.message == "eligibility.input_version_unreferenced" for r in caplog.records)
+
+
+async def test_hard_rule_only_evaluation_still_references_its_inputs(
+    db_session: AsyncSession,
+) -> None:
+    # SEX_MISMATCH depends on the chart's sex and the trial's sex limit: both must be traceable.
+    await _seed_audited(db_session)
+    result = await _service(db_session, reasoner=None).evaluate_pair(
+        _request("SYNTH-PT-006"), COORDINATOR
+    )
+
+    detail = await _service(db_session, reasoner=None).get_match(result.id)
+
+    assert detail.evaluated_patient_chart is not None
+    assert detail.evaluated_patient_chart.sex == "MALE"
+    assert detail.evaluated_study is not None
+    assert detail.evaluated_study.sex == "FEMALE"
+    assert (detail.evaluated_patient_chart_verified, detail.evaluated_study_verified) == (
+        True,
+        True,
+    )
+    assert detail.criteria_changed_since_evaluation is None  # no criteria were evaluated
+
+
+# --- Trial version referenced from the audit ledger -------------------------------------------
+
+
+async def test_evaluation_references_the_audited_trial_version(db_session: AsyncSession) -> None:
+    await _seed_audited(db_session)
+    study_entry = await AuditLogRepository(db_session).latest_event(
+        entity_type="Study", entity_id=FEMALE_STUDY_NCT_ID, action="STUDY_INGESTED"
+    )
+    assert study_entry is not None
+
+    result = await _evaluate_pt001(db_session)
+
+    study = await StudyRepository(db_session).get_by_nct_id(FEMALE_STUDY_NCT_ID)
+    assert result.evaluated_study_audit_entry_id == study_entry.id
+    assert result.evaluated_study_sha256 == record_sha256(
+        StudyEvaluationRecord.model_validate(study)
+    )
+
+
+async def test_detail_shows_the_trial_as_evaluated_after_a_reingest(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_audited(db_session)
+    result = await _evaluate_pt001(db_session)
+    await db_session.commit()
+
+    await _ingest_audited(db_session, _ctgov_female_study(overallStatus="ACTIVE_NOT_RECRUITING"))
+    detail = await _service(db_session, reasoner=None).get_match(result.id)
+
+    assert detail.evaluated_study is not None
+    assert detail.evaluated_study.overall_status == "RECRUITING"  # as it was when evaluated
+    assert detail.evaluated_study_verified is True
+    assert detail.study_changed_since_evaluation is True
+    assert detail.criteria_changed_since_evaluation is False  # only the status changed
+
+
+async def test_detail_marks_a_tampered_trial_entry_as_unverified(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_audited(db_session)
+    result = await _evaluate_pt001(db_session)
+    await db_session.commit()
+    assert result.evaluated_study_audit_entry_id is not None
+
+    await tamper_with_snapshot(db_session, result.evaluated_study_audit_entry_id)
+    detail = await _service(db_session, reasoner=None).get_match(result.id)
+
+    assert detail.evaluated_study_verified is False
+    assert detail.evaluated_patient_chart_verified is True  # only the trial entry was altered
+
+
+async def test_unaudited_trial_is_fingerprinted_but_left_unreferenced(
+    db_session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    # seed_eligibility_fixtures writes the study without the audit, as no production path may.
+    caplog.set_level(logging.WARNING, logger="app.services.eligibility_service")
+    await seed_eligibility_fixtures(db_session)
+
+    result = await _evaluate_pt001(db_session)
+
+    assert result.evaluated_study_audit_entry_id is None
+    assert result.evaluated_study_sha256 is not None
+    assert any(
+        r.message == "eligibility.input_version_unreferenced"
+        and getattr(r, "reference_entity_type", None) == "Study"
+        for r in caplog.records
+    )
+
+
+async def test_unknown_match_is_not_found(db_session: AsyncSession) -> None:
+    with pytest.raises(ResourceNotFoundError):
+        await _service(db_session, reasoner=None).get_match(uuid.uuid4())

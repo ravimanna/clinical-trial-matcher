@@ -74,7 +74,7 @@ def test_repository_exposes_only_append_and_read() -> None:
     }
 
     assert not mutating, f"Audit ledger must be append-only; found mutators: {mutating}"
-    assert public_methods == {"log_event", "list_events"}
+    assert public_methods == {"log_event", "list_events", "latest_event", "get_event"}
 
 
 # --- Canonical JSON digest --------------------------------------------------------------------
@@ -293,7 +293,10 @@ async def test_naive_clock_is_rejected(db_session: AsyncSession) -> None:
     [
         "UPDATE audit_logs SET actor_id = 'someone-else' WHERE id = :id",
         "DELETE FROM audit_logs WHERE id = :id",
-        "TRUNCATE audit_logs",
+        # CASCADE, because trial_matches references audit_logs (migration 0008): a plain
+        # TRUNCATE is refused by that foreign key before the trigger runs, which would no
+        # longer prove the trigger works. With CASCADE, only the trigger stands in the way.
+        "TRUNCATE audit_logs CASCADE",
     ],
     ids=["update", "delete", "truncate"],
 )

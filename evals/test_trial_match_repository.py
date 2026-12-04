@@ -151,6 +151,8 @@ async def test_list_never_loads_bulky_columns_or_parent_collections(
     for access in (
         lambda: match.clause_evaluations,
         lambda: match.summary_rationale,
+        lambda: match.evaluated_criteria,
+        lambda: match.evaluated_criteria_raw,
         lambda: match.synthetic_patient.lab_results,
         lambda: match.study.criteria_embedding,
         lambda: match.study.study_facilities,

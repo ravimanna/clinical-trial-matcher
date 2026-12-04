@@ -56,6 +56,28 @@ class TrialMatch(Base):
     )
     # NULL when the verdict came from the deterministic pre-filter alone (no LLM call).
     llm_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Frozen record of what the model was asked (US-2.3 coverage): the numbered criteria, or the
+    # raw text when it could not be numbered, plus a digest of the trial's criteria text at
+    # evaluation time. Re-ingestion overwrites studies.eligibility_criteria_raw, so without
+    # these a stored clause's "I6" could not be traced to the requirement it answered.
+    evaluated_criteria: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, nullable=False
+    )
+    evaluated_criteria_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evaluated_criteria_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The patient chart and trial version this evaluation used, by reference rather than copy:
+    # the PATIENT_SEEDED / STUDY_INGESTED audit entries holding those versions (append-only, so
+    # they cannot disappear) and digests of the exact data used. synthetic_patients and studies
+    # hold only the current version, which each re-seed / re-ingest overwrites. Recorded for
+    # every evaluation, hard-rule-only included; NULL when the version could not be matched.
+    evaluated_patient_audit_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("audit_logs.id"), nullable=True
+    )
+    evaluated_patient_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    evaluated_study_audit_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("audit_logs.id"), nullable=True
+    )
+    evaluated_study_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     force_llm: Mapped[bool] = mapped_column(default=False, nullable=False)
     evaluated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
