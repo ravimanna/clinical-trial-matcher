@@ -20,7 +20,7 @@ from app.repositories import (
     StudyRepository,
     SyntheticPatientRepository,
     TrialMatchRepository,
-    compute_payload_sha256,
+    verify_entry,
 )
 from app.schemas import (
     ActorContext,
@@ -79,7 +79,7 @@ def _request(patient_id: str, *, force_llm: bool = False) -> EligibilityEvaluate
 
 
 async def _audit_entries(session: AsyncSession) -> list[AuditLog]:
-    # Unordered: recorded_at_utc is Postgres now(), identical for every row in one transaction.
+    # Unordered on purpose: these tests assert on the set of entries, not their sequence.
     return list(await session.scalars(select(AuditLog)))
 
 
@@ -114,7 +114,7 @@ async def test_prefilter_failure_skips_llm_and_audits_deterministic_ineligible(
     )
     assert (entry.actor_id, entry.actor_role) == ("coordinator-7", "COORDINATOR")
     assert entry.payload_snapshot == result.model_dump(mode="json")
-    assert entry.payload_sha256 == compute_payload_sha256(entry.payload_snapshot)
+    assert verify_entry(entry)
 
 
 async def test_prefilter_only_evaluation_needs_no_openai_configuration(

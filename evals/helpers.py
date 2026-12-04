@@ -1,8 +1,10 @@
 """Assertion and query helpers shared across evals."""
 
+import itertools
 import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,14 @@ SAFE_TEST_DATABASE = re.compile(r"[a-z0-9_]+_test")
 
 def is_disposable_test_database(name: str | None) -> bool:
     return SAFE_TEST_DATABASE.fullmatch(name or "") is not None
+
+
+def stepping_clock(
+    start: datetime, step: timedelta = timedelta(minutes=1)
+) -> Callable[[], datetime]:
+    """A clock returning start, start + step, ... on successive calls (e.g. the audit ledger)."""
+    calls = itertools.count()
+    return lambda: start + step * next(calls)
 
 
 PROBLEM_DETAILS_KEYS = frozenset({"type", "title", "status", "error_code", "detail", "request_id"})

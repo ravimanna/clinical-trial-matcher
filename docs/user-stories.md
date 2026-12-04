@@ -1,5 +1,5 @@
 ## Overview
-The **Bi-Directional Clinical Trial Eligibility & Site Matching Agent** automates clinical trial pre-screening and hospital site matching using 100% public **ClinicalTrials.gov v2 REST API** data and **synthetic FHIR-aligned patient profiles** (zero PHI/PII). 
+The **Bi-Directional Clinical Trial Eligibility & Site Matching Agent** automates clinical trial pre-screening and hospital site matching using 100% public **ClinicalTrials.gov v2 REST API** data and **synthetic FHIR-aligned patient profiles**. It holds no patient PHI or PII; the only personal data is the public professional contact details (name, email) that the registry publishes for trial sites.
 
 It supports two core healthcare workflows:
 1. **Point-of-Care Matching (`Patient → Top K Trials`):** Helps clinicians and coordinators match an individual patient to eligible trials and nearby treatment centers.
@@ -124,80 +124,136 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Other entry points.** Use `async with AsyncSessionLocal() as session: async with session.begin():`. The first, the MCP server (US-4.3), does not exist yet, so only the test-database targeting is verified so far (`test_job_style_session_reaches_test_database`).
 
 ---
-## Phase 1 (Week 1): ClinicalTrials.gov v2 Ingestion, Facility MDM & 21 CFR Part 11 Ledger
-*Focus: Resilient external API integration, idempotent trial persistence, canonical hospital deduplication, directory read APIs, and immutable audit logging.*
+## Phase 1 (Week 1): ClinicalTrials.gov v2 Ingestion, Facility MDM & 21 CFR Part 11 Ledger *(Implemented)*
+*Focus: Resilient registry integration, idempotent trial persistence, one record per physical hospital, catalog reads, and a tamper-evident audit ledger.*
 
-* **US-1.1: ClinicalTrials.gov v2 API Client & Eligibility Normalization**
+* **US-1.1: Fetch Trials From ClinicalTrials.gov Reliably**
+  * **Status:** Implemented · 1 accepted limitation · **Depends on:** US-0.1b
   * **As a** Clinical Data Operations Engineer,
-  * **I want** a resilient integration client that fetches studies from ClinicalTrials.gov v2 and normalizes age and sex eligibility fields,
-  * **So that** downstream services receive clean, strongly typed protocol data even when the upstream API experiences transient rate limits or missing fields.
+  * **I want** trials fetched from ClinicalTrials.gov by condition, intervention and recruitment status, and converted into clean, consistently typed protocol data,
+  * **So that** matching works from accurate eligibility limits even when the registry is briefly unavailable or omits fields.
   * **Acceptance Criteria:**
-    * Queries ClinicalTrials.gov v2 `/studies` supporting optional filters (`condition`, `intervention`, `overall_status` defaulting to `["RECRUITING"]`, and `page_size` bounded `1..50`).
-    * Retries transient upstream failures (`HTTP 429`, `502`, `503`, `504`, and request timeouts) up to **3 times** with exponential backoff (`1s, 2s, 4s`).
-    * Raises a domain integration error after exhausting retries, returning an `HTTP 502` RFC 7807 `ProblemDetails` response containing `request_id`.
-    * Normalizes age strings deterministically into integer years (`"18 Years"` → `18`, `"18 Months"` → `1`, `"6 Months"` → `0`, `"2 Weeks"` → `0`, `"N/A"` or missing → `None`) and defaults missing `sex` values to `"ALL"`.
-  * **Technical Notes:**
-    * Implement `ClinicalTrialsClient` in `app/clients/clinical_trials.py` using `httpx.AsyncClient` and Pydantic v2 DTOs (`ConfigDict(extra="ignore")`); raise `ExternalIntegrationError("ClinicalTrials.gov v2", ...)`.
+    * **Given** optional condition, intervention and status filters and a page size of 1–50, **when** I fetch trials, **then** only recruiting trials are returned unless I ask for other statuses.
+    * **Given** the registry is briefly overloaded or unreachable, **then** the request is retried a bounded number of times with increasing delays before it fails.
+    * **Given** the registry stays unavailable, rejects the request, or returns data in an unexpected shape, **then** the fetch fails with an upstream error that says which of the three happened, and nothing is saved.
+    * **[Safety]** Age limits are converted to whole years so that a patient who actually meets a limit is never excluded by the conversion (e.g. "18 Months" → 1, "6 Months" → 0).
+    * **[Safety]** A missing or unrecognised sex restriction means "open to all", and a missing age limit means "no limit", so incomplete registry data never excludes a patient.
+  * **Implementation & Guardrails:**
+    * **Client.** `ClinicalTrialsClient.fetch_studies()` (`app/clients/clinical_trials.py`) calls `GET {CTGOV_BASE_URL}/studies` with `format=json`, `pageSize`, `filter.overallStatus` (default `RECRUITING`), `query.cond` and `query.intr`. It fetches one page only (at most 50 studies); it never follows `nextPageToken`. *Verified by* `test_default_query_params_map_to_ctgov_v2`, `test_explicit_filters_map_to_ctgov_v2_query_params`, `test_out_of_bounds_page_size_is_rejected_before_any_request`.
+    * **Normalization at the boundary.** Private `_Upstream*` DTOs (`extra="ignore"`) mirror the v2 wire format and are converted immediately into `NormalizedStudy` / `NormalizedFacilityLocation` (`app/schemas/ingestion.py`), so nothing else sees the upstream shape. Sites without a facility name are dropped, because a canonical facility needs a name. *Verified by* `test_parses_and_normalizes_realistic_study`, `test_minimal_study_with_missing_optional_modules_uses_safe_defaults`.
+    * **Age and sex.** `normalize_age_years()` floors to whole years (hours and minutes become `0`; unparseable or `N/A` becomes `None`). Flooring both bounds is what guarantees no false exclusion: patient ages are whole years, so a patient within a month-based limit is always within its floor. The code comment calls this "conservative", which is misleading; it is deliberately permissive, and the LLM and clinician judge the boundary. `normalize_sex()` maps anything outside `FEMALE`/`MALE`/`ALL` to `ALL`. *Verified by* `test_normalize_age_years`, `test_normalize_sex`.
+    * **Retries.** Up to 3 retries (`1s, 2s, 4s`, injected `sleep_fn`) on `429`, `502`, `503`, `504`, timeouts and transport errors. `Retry-After` is not honoured. *Verified by* `test_recovers_from_429_then_503`, `test_recovers_from_timeout_then_transport_error`.
+    * **Failure codes.** `ExternalIntegrationError` → `502 ProblemDetails`. `CTGOV_UNAVAILABLE` is used when retries are exhausted, `CTGOV_REQUEST_REJECTED` for any other non-success status (no retry), and `CTGOV_INVALID_RESPONSE` when the body fails the DTOs. Messages never include the upstream body. *Verified by* `test_exhausted_retries_raise_external_integration_error`, `test_non_retryable_status_fails_fast`, `test_malformed_payload_raises_invalid_response`, `test_exhausted_retries_render_as_502_problem_details`.
+    * **Accepted limitation: status filters are not validated locally.** `StudyIngestRequest.overall_status` is a free `list[str]`. A typo such as `RECRUITNG` reaches the registry, which answers `400` (checked against the live API), so the caller gets `502 CTGOV_REQUEST_REJECTED` instead of `422`. `condition` and `intervention` have no length bound either.
+  * **Decisions** (2026-12-04):
+    * Status-filter validation is accepted as a low-priority limitation. Only an operator runs ingestion, the failure is loud, and nothing is written. If ingestion is ever exposed more widely, revisit with an enum of the v2 overall-status values.
+    * The misleading "conservative" comment on age flooring is left as is; this story documents the real rule (deliberately permissive).
 
-* **US-1.2: Idempotent Protocol Ingestion & Upsert**
+* **US-1.2: Keep the Local Trial Catalog in Step With the Registry**
+  * **Status:** Implemented · **Depends on:** US-1.1, US-1.3, US-1.5
   * **As a** Clinical Data Operations Engineer,
-  * **I want to** trigger protocol ingestion via an API endpoint that idempotently creates or updates studies by `NCT ID`,
-  * **So that** re-running ingestion refreshes trial statuses and eligibility criteria without creating duplicate study records.
+  * **I want to** trigger an ingestion that creates new trials and refreshes existing ones in place,
+  * **So that** re-running it updates statuses and eligibility criteria without ever duplicating a trial.
   * **Acceptance Criteria:**
-    * `POST /api/v1/studies/ingest` validates request parameters (`page_size` `1..50`, returning `HTTP 422 ProblemDetails` on invalid bounds) and persists normalized studies into `studies`.
-    * Re-ingesting an existing `NCT ID` updates mutable fields (`brief_title`, `official_title`, `overall_status`, `phase`, `conditions`, `interventions`, `eligibility_criteria_raw`, `sex`, `min_age_years`, `max_age_years`, `healthy_volunteers`, `last_synced_at`) without duplicating rows.
-    * Returns an ingestion summary containing counts of studies fetched, created, and updated.
-  * **Technical Notes:**
-    * Model `Study` in `app/models/study.py` (including nullable `criteria_embedding` `Vector(1536)` for Phase 2); implement persistence in `StudyRepository` (`flush()` only) orchestrated by `StudyService`.
+    * **Given** I run an ingestion, **then** each fetched trial is created if new or updated in place if known, and I am told how many were fetched, created and updated, and which trials they were.
+    * **Given** the same trials are ingested again, **then** no trial is duplicated, and every field the registry controls (titles, status, phase, conditions, interventions, eligibility criteria, sex, age limits, healthy-volunteer flag) reflects the latest fetch, along with when it was synced.
+    * **[Compliance]** **Given** the registry fails during an ingestion, **then** nothing from that ingestion is saved.
+    * **[Compliance]** Every ingested trial is recorded in the audit trail, attributed to whoever ran the ingestion, together with exactly what was received (US-1.5).
+  * **Implementation & Guardrails:**
+    * **Endpoint:** `POST /api/v1/studies/ingest` with `{"condition"?, "intervention"?, "overall_status"?, "page_size": 1..50}` → `StudyIngestResponse` (`fetched`, `created`, `updated`, `nct_ids`). Out-of-range input is `422`; registry failures are `502`. Actor headers come via `IngestionActorContextDep` and default to `system` / `INGESTION_SERVICE`. *Verified by* `test_ingest_returns_summary_and_audits_as_default_actor`, `test_ingest_forwards_body_filters_to_ctgov`, `test_reingest_reports_updates`, `test_ingest_rejects_out_of_range_page_size`.
+    * **Fetch before write.** `StudyService.ingest_studies()` fetches the whole page before any write, so an outage leaves the database untouched; all writes share the request's single session. *Verified by* `test_upstream_outage_writes_nothing`, `test_upstream_outage_returns_502_problem_details_and_writes_nothing`.
+    * **Idempotent upsert.** `StudyRepository.upsert_study()` looks a study up by `nct_id` (unique) and overwrites every registry field. `last_synced_at` comes from the application clock, because Postgres `now()` would give the whole batch one timestamp. *Verified by* `test_upsert_inserts_new_study_with_site_links`, `test_reupsert_updates_in_place_without_duplicating`, `test_reingestion_counts_created_versus_updated`.
+    * **Logs.** `studies.ingested` carries counts and latency only. *Verified by* `test_ingest_emits_structured_summary_log`.
+    * **Where:** `Study` (`app/models/study.py`; `criteria_embedding` `Vector(1536)` stays `NULL` until US-3.1), `StudyRepository`, `StudyService`, `app/routers/studies.py`, migration `0002_studies_mdm_and_audit.py`.
 
-* **US-1.3: Canonical Research Facility Deduplication (MDM)**
-  * **As a** Clinical Operations Manager,
-  * **I want** physical hospitals shared across multiple studies—or listed multiple times within the same study—to resolve to a single canonical facility record,
-  * **So that** our health-system site directory remains clean, free of duplicate hospital entries, and enriched with accurate coordinates.
+* **US-1.3: One Record per Physical Hospital**
+  * **Status:** Implemented · **Depends on:** US-1.1
+  * **As a** Patient Navigator,
+  * **I want** a hospital that runs several trials, or is listed several times in one trial, to appear as one site with the best location data available,
+  * **So that** I can refer patients to real, correctly located sites without wading through duplicates (and distance ranking in US-3.2 works from one point per hospital).
   * **Acceptance Criteria:**
-    * Computes a deterministic `SHA-256` natural key over whitespace-normalized, lowercase location attributes (`name`, `city`, `state`, `country`) so matching hospitals resolve to one record in `facilities`.
-    * Links trials to canonical facilities Many-to-Many via `study_facilities`, preserving study-specific `recruitment_status`, `local_contact_name`, and `local_contact_email`.
-    * Deduplicates repeated facility entries within the **same** study payload in memory prior to database flush (retaining non-null contact details) without violating uniqueness constraints.
-    * Replaces stale `study_facilities` associations if a re-ingested study drops a previously linked site.
-    * Backfills missing `latitude`, `longitude`, or `zip_code` on an existing canonical `Facility` when a newly ingested study provides them, without overwriting existing non-null values.
-  * **Technical Notes:**
-    * Model `Facility` in `app/models/facility.py` and `StudyFacility` (`UniqueConstraint("study_id", "facility_id")`) in `app/models/study_facility.py`; normalize key components with `" ".join(val.strip().lower().split())`.
+    * **Given** the same hospital (same name, city, state and country, ignoring case and spacing) appears in several trials, **then** it resolves to one site record shared by all of them.
+    * **Given** a trial lists the same hospital more than once, **then** the trial links to it once, keeping the recruitment status and contact details from the first listing that has them.
+    * Each trial keeps its own recruitment status and local contact for each of its sites.
+    * **Given** a re-ingested trial no longer lists a site, **then** that trial's link to the site is removed, while the site itself remains for other trials.
+    * **[Safety]** **Given** a later listing supplies a missing postcode or missing coordinates, **then** they are filled in, but existing location data is never overwritten, and a latitude is never combined with a longitude from a different listing.
+  * **Implementation & Guardrails:**
+    * **Natural key.** `compute_facility_canonical_key()` (`app/repositories/facility_repository.py`) is the SHA-256 of `name|city|state|country`, each lower-cased and whitespace-collapsed; `"|"` keeps `("A B","C")` distinct from `("A","B C")`. Punctuation variants (`St. Jude` vs `St Jude`) still produce two sites, a known limitation. *Verified by* `test_canonical_key_matches_documented_normalized_form`, `test_canonical_key_ignores_case_and_whitespace`, `test_canonical_key_treats_none_as_empty`, `test_canonical_key_distinguishes_different_sites`.
+    * **Batched upsert.** `FacilityRepository.upsert_many()` resolves every location on the page before any study links to it. A known race remains: two concurrent ingestions that insert the same new key can collide on the unique index (follow-up: `INSERT … ON CONFLICT`). *Verified by* `test_upsert_many_collapses_duplicates_and_merges_missing_geo`, `test_upsert_many_reuses_canonical_facility_across_studies`, `test_ingest_dedupes_facilities_shared_across_studies`, `test_upsert_many_with_no_locations_is_a_no_op`.
+    * **Fill-only-missing geo.** `_missing_geo_updates()` is the one implementation of the rule, shared by the in-memory merge and the database backfill. Coordinates are only ever taken as a pair. *Verified by* `test_upsert_many_backfills_only_missing_values`, `test_upsert_many_never_overwrites_existing_values`, `test_upsert_many_ignores_half_coordinate_pairs`.
+    * **Study links.** `StudyFacility` (`UniqueConstraint("study_id", "facility_id")`) is synced to match the payload exactly. Existing links are updated in place rather than deleted and re-inserted, so the unit of work's insert-before-delete order never trips the constraint. Site details mirror the registry verbatim. *Verified by* `test_duplicate_hospital_in_one_study_becomes_one_merged_link`, `test_reupsert_removes_stale_links_but_keeps_canonical_facility`, `test_upsert_rejects_locations_without_canonical_facility`.
+    * **Site contacts are personal data.** `local_contact_name` / `local_contact_email` are real staff names and emails from the public registry. They are stored, returned by the study detail API, and written into the immutable `STUDY_INGESTED` snapshot, where they can never be erased. They are not patient data, are never sent to the LLM, and are never logged.
+  * **Decisions** (2026-12-04):
+    * The Overview now states plainly that the system holds public professional contact details for trial sites, replacing the earlier "zero PHI/PII".
+    * Facility master-data backfills (postcode, coordinates) write no audit entry of their own. This is accepted for reference data: the source payload is in the `STUDY_INGESTED` snapshot, so every change is reconstructable. Revisit if facilities become editable.
 
-* **US-1.4: Study Catalog & Facility Directory Read APIs**
+* **US-1.4: Browse the Trial Catalog and Site Directory**
+  * **Status:** Implemented · **Depends on:** US-1.2, US-1.3
   * **As a** Clinical Coordinator,
-  * **I want** paginated REST endpoints to browse ingested trials, inspect a single study's sites, and search canonical facilities by state or city,
-  * **So that** I can verify ingested protocols and explore participating hospital locations.
+  * **I want to** browse ingested trials, open one trial with its sites, and search sites by state or city,
+  * **So that** I can check what was ingested and where each trial recruits.
   * **Acceptance Criteria:**
-    * `GET /api/v1/studies` returns a paginated catalog (`limit` `1..100`, default `20`; `offset >= 0`, default `0`; `total` count) ordered deterministically by `last_synced_at DESC, nct_id ASC`.
-    * `GET /api/v1/studies/{nct_id}` returns full study details with hydrated `study_facilities` and canonical facility details, or `HTTP 404 ProblemDetails` (`ResourceNotFoundError`) when not found.
-    * `GET /api/v1/facilities` returns a paginated facility directory (`limit` `1..100`, default `20`; `offset >= 0`, default `0`; `total` count) ordered by `facility_name ASC, id ASC`, supporting optional case-insensitive `state` and `city` query filters.
-  * **Technical Notes:**
-    * Expose thin `APIRouter` endpoints in `app/routers/studies.py` and `app/routers/facilities.py` delegating exclusively to `StudyService`.
+    * I can page through trials, most recently synced first, in an order that never repeats or skips a trial between pages.
+    * I can open one trial and see its full details, including every site with its recruitment status and local contact; a trial that does not exist is reported as not found.
+    * I can page through sites alphabetically and narrow them by state and/or city, ignoring case and surrounding spaces; the total reflects the filters.
+    * Invalid paging values are rejected as invalid input.
+    * A malformed trial identifier is rejected as invalid input, consistently with eligibility evaluation, rather than reported as not found.
+  * **Implementation & Guardrails:**
+    * **Endpoints.**
+      * `GET /api/v1/studies` returns `Page[StudySummaryRead]`, ordered `last_synced_at DESC, nct_id ASC`. Summaries `raiseload` the sites, overriding the model's `lazy="selectin"`.
+      * `GET /api/v1/studies/{nct_id}` returns `StudyDetailRead`: sites are eager-loaded via `selectinload` + `joinedload`, `criteria_embedding` is never exposed, and an unknown ID is `404`.
+      * `GET /api/v1/facilities` returns `Page[FacilityRead]` with optional `state` / `city` (`max_length=100`), ordered `facility_name ASC, id ASC`.
+      * All lists use the shared `LimitQuery` / `OffsetQuery` and `paginate()`, which counts from the filtered statement.
+      * *Verified by* `test_list_studies_paginates_most_recently_synced_first`, `test_list_studies_breaks_sync_time_ties_by_nct_id`, `test_list_studies_does_not_load_sites`, `test_get_by_nct_id_eagerly_loads_sites_and_facilities`, `test_get_study_returns_nested_facilities`, `test_get_unknown_study_returns_404_problem_details`, `test_list_facilities_paginates_in_name_order`, `test_list_facilities_breaks_name_ties_by_id`, `test_list_facilities_filters_case_insensitively_and_trimmed`, `test_list_facilities_blank_filter_means_no_filter`, `test_list_facilities_page_past_end_keeps_filtered_total`, `test_list_studies_rejects_out_of_range_pagination`, `test_list_facilities_rejects_out_of_range_pagination`.
+    * **Trial ID bounds.** The `{nct_id}` path parameter is `Path(pattern=NCT_ID_PATTERN, max_length=NCT_ID_MAX_LENGTH)`, the same constants the eligibility request uses, so malformed or oversized IDs are `422`, as `CLAUDE.md`'s input-bounds rule requires. *Verified by* `test_get_study_rejects_malformed_nct_id_as_invalid_input` (seen to fail without the bounds).
+  * **Decisions** (2026-12-04):
+    * Malformed trial IDs are invalid input. Previously a malformed or 10,000-character ID returned `404`.
+    * **Where:** `StudyRepository`, `FacilityRepository`, `StudyService`, `FacilityService`, `app/routers/studies.py`, `app/routers/facilities.py`.
 
-* **US-1.5: Append-Only 21 CFR Part 11 Audit Ledger**
+* **US-1.5: Append-Only, Tamper-Evident Audit Ledger**
+  * **Status:** Implemented · **Depends on:** US-0.2b
   * **As a** Quality & Regulatory Compliance Officer,
-  * **I want** every protocol ingestion and system state change recorded in an immutable audit ledger with a cryptographic payload digest,
-  * **So that** our data pipeline maintains tamper-evident traceability for regulatory inspections.
+  * **I want** every recorded change written to an audit trail that can only be added to, and that reveals any later alteration,
+  * **So that** our records give inspectors trustworthy, attributable traceability (21 CFR Part 11).
   * **Acceptance Criteria:**
-    * Every ingested or updated study writes a `STUDY_INGESTED` audit record to `audit_logs` within the same database transaction as the study upsert.
-    * Each record captures `entity_type`, `entity_id`, `action`, `actor_id`, `actor_role`, `reason_for_change`, timezone-aware UTC `recorded_at_utc`, `payload_snapshot`, and a deterministic `SHA-256` hex digest (`payload_sha256`) of the canonical JSON snapshot.
-    * `actor_id` and `actor_role` are extracted from optional `X-Actor-ID` and `X-Actor-Role` request headers, defaulting to `"system"` and `"INGESTION_SERVICE"`.
-    * The audit persistence layer exposes **only** an append operation (`log_event()`) with no update or delete methods.
-  * **Technical Notes:**
-    * Model `AuditLog` in `app/models/audit_log.py`; compute `payload_sha256` over `json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)` inside `AuditLogRepository.log_event()`.
+    * **[Compliance]** Every audited change records what changed (entity and action), who did it and in what role, why, when (UTC), and a snapshot of the data, saved together with the change it records or not at all.
+    * **[Compliance]** Audit entries can only be added: the application offers no way to change or remove one, and the database refuses to change or remove one through ordinary access.
+    * **[Compliance]** Each entry carries a fingerprint computed so that the same entry always yields the same fingerprint, and is stored exactly as fingerprinted so it can be re-checked later.
+    * **[Compliance]** The fingerprint covers who acted, in what role, the action, the entity, the reason, the time and the snapshot, so altering any of them is detectable.
+    * **[Compliance]** Each entry records when the event actually happened, and entries keep the order in which they were written, including several written by one request.
+  * **Implementation & Guardrails:**
+    * **Insert-only surface.** `AuditLogRepository` (`app/repositories/audit_log_repository.py`) exposes only `log_event()` and `list_events()`, and only `flush()`es, so entries share the caller's transaction. *Verified by* `test_repository_exposes_only_append_and_read`, `test_log_event_flushes_row_with_generated_id_and_utc_timestamp`, `test_uncommitted_event_is_discarded_on_rollback`, `test_reason_for_change_is_optional`.
+    * **Database-level immutability.** Migration `0006` adds `trg_audit_logs_append_only` (`BEFORE UPDATE OR DELETE`, per row) and `trg_audit_logs_no_truncate`, both raising "audit_logs is append-only". A superuser or the table owner can still disable them, which is how `evals/audit_tampering.py` simulates an attacker, so the digests remain the tamper-evidence mechanism. *Verified by* `test_database_rejects_changing_written_entries` (seen to fail with the trigger neutralised).
+    * **Digest.** `payload_sha256` is the SHA-256 of `canonical_json()` (`sort_keys`, compact separators, `default=str`). Which fields it covers depends on `digest_version`; `expected_digest()` / `verify_entry()` are the one implementation, used by both writer and reader.
+      * **Version 2** (every entry written from migration `0006` on) covers `entity_type`, `entity_id`, `action`, `actor_id`, `actor_role`, `reason_for_change`, `recorded_at_utc` (rendered in UTC ISO-8601) and `payload_snapshot`.
+      * **Version 1** (earlier entries) covers the snapshot only, and those entries keep verifying under it. The snapshot is stored in its canonical JSON-native form, so the stored bytes re-hash to the same digest. An unknown version fails verification instead of being trusted.
+      * *Verified by* `test_altering_any_attribution_field_fails_verification` (seen to fail with a snapshot-only digest), `test_legacy_entries_still_verify_by_their_snapshot`, `test_unknown_digest_version_fails_closed`, `test_digest_is_independent_of_key_order_including_nested_uuid_and_datetime`, `test_digest_is_lowercase_64_char_hex_of_the_documented_canonical_form`, `test_any_change_produces_a_distinct_digest`, `test_snapshot_is_stored_as_verifiable_jsonb`.
+    * **Time and order.** `recorded_at_utc` comes from the repository's injected clock (default: the application's UTC clock; naive datetimes are rejected), not Postgres `now()`, which is the transaction start. `sequence` (`bigint` identity, unique, fetched at flush via `eager_defaults`) records insertion order. Tests inject a stepping clock (`evals/helpers.py`) instead of rewriting entries after they are written. *Verified by* `test_entries_in_one_transaction_get_their_own_time_in_written_order` (seen to fail with a fixed time), `test_naive_clock_is_rejected`.
+    * **Producers.** `STUDY_INGESTED` (US-1.2), `PATIENT_SEEDED` (US-2.1a/b) and `MATCH_EVALUATED` (US-2.4), each attributed from the actor headers. *Verified by* `test_ingest_writes_verifiable_study_ingested_audit_per_study`, `test_ingest_records_actor_headers_in_audit_log`, `test_ingest_rejects_oversized_actor_header`.
+    * **Remaining limits.**
+      * Deleting an entry with the trigger disabled is not detectable, because entries are not hash-chained.
+      * Attribution changes to version-1 entries are not detectable (their digest never covered those fields).
+      * A downgrade of `0006` leaves version-2 entries unverifiable under the old code.
+  * **Decisions** (2026-12-04):
+    * The ledger was strengthened in migration `0006`: application-clock timestamps, an insertion `sequence`, version-2 full-entry digests, and an append-only trigger. Previously only the snapshot was fingerprinted, every entry in a request shared the transaction-start time, and nothing at the database level blocked changes.
+    * A hash chain (each entry including the previous entry's digest, so that deletions are detectable) is deferred. It would need serialized writes across all producers. Revisit before any real regulated use.
 
-* **US-1.6: Read-Only 21 CFR Part 11 Audit Trail & Integrity Verification API**
+* **US-1.6: Inspect the Audit Trail With Live Integrity Checks**
+  * **Status:** Implemented · **Depends on:** US-1.5
   * **As a** Quality & Regulatory Compliance Officer,
-  * **I want** a paginated, read-only endpoint to inspect historical audit entries filtered by entity or action—with live cryptographic hash verification on every returned record,
-  * **So that** auditors and clinical reviewers can trace system activity across studies, patients, and matches and immediately detect any post-hoc tampering.
+  * **I want to** page through audit entries, newest first, filtered by entity or action, with each entry re-verified as I read it,
+  * **So that** I can trace any trial, patient or match and spot tampering immediately.
   * **Acceptance Criteria:**
-    * `GET /api/v1/audit-logs` returns a paginated list (`limit` `1..100`, default `20`; `offset >= 0`, default `0`; `total` count) ordered newest-first (`recorded_at_utc DESC, id DESC`).
-    * Supports optional case-sensitive exact query filters for `entity_type` (e.g., `"Study"`), `entity_id` (e.g., `"NCT04812345"`), and `action` (e.g., `"STUDY_INGESTED"`).
-    * Recomputes the canonical `SHA-256` digest of each entry's stored `payload_snapshot` on read and returns `integrity_verified: bool` (`true` when matching `payload_sha256`, `false` if altered).
-    * Invalid pagination bounds (`limit < 1`, `limit > 100`, `offset < 0`) return an `HTTP 422` RFC 7807 `ProblemDetails` response.
-    * The audit persistence layer remains strictly append-only (exposing only write/append and read/list operations, with zero update or delete methods).
-  * **Technical Notes:**
-    * Add `list_events(...)` to `AuditLogRepository` (`app/repositories/audit_log_repository.py`), implement `AuditLogService` (`app/services/audit_log_service.py`) computing `integrity_verified = compute_payload_sha256(entry.payload_snapshot) == entry.payload_sha256`, and expose a thin `APIRouter` in `app/routers/audit_logs.py`.
+    * I can page through entries newest first, in an order that never repeats or skips an entry between pages; entries written at the same moment appear newest-written first.
+    * I can narrow entries by entity type, entity and action using exact matches; a blank filter means no filter.
+    * **[Compliance]** Every entry I read is re-verified against its stored fingerprint at that moment, and shows whether it still matches and which fields its fingerprint covers, even if it was altered after the application loaded it.
+    * Read access cannot change the ledger.
+    * Invalid paging or oversized filters are rejected as invalid input.
+  * **Implementation & Guardrails:**
+    * **Endpoint:** `GET /api/v1/audit-logs` returns `Page[AuditLogRead]` (including `digest_version`) with `entity_type` / `entity_id` / `action` filters (`max_length` mirrors the columns, values trimmed), ordered `recorded_at_utc DESC, sequence DESC`. *Verified by* `test_lists_newest_first_with_full_shape`, `test_filters`, `test_paginates`, `test_rejects_invalid_query_with_problem_details`, `test_list_events_returns_newest_first`, `test_list_events_breaks_timestamp_ties_newest_written_first` (five entries, seen to fail when ordered by `id`), `test_list_events_filters_exactly`, `test_list_events_paginates`, `test_list_events_echoes_pagination`.
+    * **Live verification.** `AuditLogService` calls `verify_entry()` per row (`integrity_verified`). The repository reads with `populate_existing=True`, so an out-of-band SQL change is seen even by the session that wrote the row. `audit_logs.listed` is logged at `ERROR` when any row fails. *Verified by* `test_untampered_entries_verify`, `test_tampered_snapshot_fails_verification_even_in_the_writing_session`, `test_tampered_row_reports_integrity_failure` (tampering simulated by `evals/audit_tampering.py`).
+
+---
 
 ## Phase 2 (Week 2): Structured Clinical Eligibility Reasoning & Synthetic Patient Cohort *(Implemented)*
 *Focus: Hallucination-resistant clinical assessments, missing-workup detection, and zero-PHI synthetic testing.*
