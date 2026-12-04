@@ -1,8 +1,8 @@
-"""User-story traceability: every *Verified by* test named in docs/user-stories.md must exist.
+"""User-story traceability: every test and file named in docs/user-stories.md must exist.
 
-Safety, compliance and privacy acceptance criteria cite the tests that prove them. Renaming or
-deleting such a test would otherwise silently orphan the criterion, leaving the document claiming
-a guarantee that nothing checks any more.
+Safety, compliance and privacy acceptance criteria cite the tests that prove them and the modules
+that enforce them. Renaming or deleting either would otherwise silently orphan the criterion,
+leaving the document claiming a guarantee that nothing checks any more.
 """
 
 import ast
@@ -15,6 +15,10 @@ EVALS_DIR = PROJECT_ROOT / "evals"
 
 _VERIFIED_BY_MARKER = "*Verified by*"
 _CITED_TEST = re.compile(r"`(test_\w+)`")
+_STORY_HEADER = re.compile(r"^\* \*\*(US-[\w.]+):", re.MULTILINE)
+_IMPLEMENTED = "**Status:** Implemented"
+# Repository paths a story can name; a trailing slash names a directory.
+_CITED_PATH = re.compile(r"`((?:app|evals|alembic)/[\w./-]+)`")
 
 
 def cited_test_names(document: str) -> list[str]:
@@ -45,6 +49,24 @@ def find_orphaned_citations(document: str, defined: set[str]) -> list[str]:
     return [name for name in cited_test_names(document) if name not in defined]
 
 
+def implemented_stories(document: str) -> dict[str, str]:
+    """Story ID -> text of each story marked Implemented. Planned stories name files to come."""
+    headers = list(_STORY_HEADER.finditer(document))
+    ends = [h.start() for h in headers[1:]] + [len(document)]
+    stories = {h.group(1): document[h.start() : end] for h, end in zip(headers, ends, strict=True)}
+    return {story_id: text for story_id, text in stories.items() if _IMPLEMENTED in text}
+
+
+def find_missing_paths(document: str, root: Path) -> list[str]:
+    """`story: path` for every repository path an implemented story names that does not exist."""
+    return [
+        f"{story_id}: {path}"
+        for story_id, text in implemented_stories(document).items()
+        for path in dict.fromkeys(_CITED_PATH.findall(text))
+        if not (root / path).exists()
+    ]
+
+
 def test_every_verified_by_citation_names_an_existing_test() -> None:
     document = USER_STORIES.read_text(encoding="utf-8")
     assert find_orphaned_citations(document, defined_test_names(EVALS_DIR)) == []
@@ -54,6 +76,31 @@ def test_user_stories_cite_verifying_tests() -> None:
     # Guards the guardrail: if the marker or citation format drifts, the check above would pass
     # vacuously by finding nothing to verify.
     assert len(cited_test_names(USER_STORIES.read_text(encoding="utf-8"))) >= 20
+
+
+def test_implemented_stories_name_only_existing_paths() -> None:
+    document = USER_STORIES.read_text(encoding="utf-8")
+    assert find_missing_paths(document, PROJECT_ROOT) == []
+
+
+def test_implemented_stories_name_repository_paths() -> None:
+    # Guards the guardrail above against passing vacuously if the status or path format drifts.
+    stories = implemented_stories(USER_STORIES.read_text(encoding="utf-8"))
+    assert len(stories) >= 10
+    assert sum(len(_CITED_PATH.findall(text)) for text in stories.values()) >= 20
+
+
+def test_path_guardrail_flags_missing_paths_in_implemented_stories_only(tmp_path: Path) -> None:
+    (tmp_path / "app" / "core").mkdir(parents=True)
+    (tmp_path / "app" / "core" / "present.py").touch()
+    document = (
+        "* **US-1.1: Shipped**\n"
+        "  * **Status:** Implemented\n"
+        "    * Enforced in `app/core/present.py`, `app/core/` and `app/core/moved_away.py`.\n"
+        "* **US-9.9: Planned**\n"
+        "    * Will live in `app/core/not_built_yet.py`.\n"
+    )
+    assert find_missing_paths(document, tmp_path) == ["US-1.1: app/core/moved_away.py"]
 
 
 def test_traceability_guardrail_flags_a_missing_test() -> None:
