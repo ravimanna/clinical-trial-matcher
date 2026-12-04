@@ -6,10 +6,10 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-NO_REQUEST_ID = "-"
+_NO_REQUEST_ID = "-"
 
 # ContextVar (not thread-local) so each asyncio task carries its own request correlation ID.
-request_id_ctx: ContextVar[str] = ContextVar("request_id", default=NO_REQUEST_ID)
+request_id_ctx: ContextVar[str] = ContextVar("request_id", default=_NO_REQUEST_ID)
 
 # Attributes every LogRecord carries; anything else on the record came from `extra={...}`.
 _STANDARD_RECORD_ATTRS: frozenset[str] = frozenset(
@@ -42,7 +42,7 @@ def _qualified_type(exc: BaseException) -> str:
     return f"{type(exc).__module__}.{type(exc).__qualname__}"
 
 
-def redacted_exception_fields(exc: BaseException) -> dict[str, Any]:
+def _redacted_exception_fields(exc: BaseException) -> dict[str, Any]:
     """Exception types and stack frames, without any exception message.
 
     Messages routinely carry data: SQLAlchemy errors embed the statement's bound parameters,
@@ -87,7 +87,7 @@ class StructuredJsonFormatter(logging.Formatter):
             if self._include_exception_messages:
                 payload["exception"] = self.formatException(record.exc_info)
             else:
-                payload.update(redacted_exception_fields(record.exc_info[1]))
+                payload.update(_redacted_exception_fields(record.exc_info[1]))
         return json.dumps(payload, default=str, ensure_ascii=False)
 
 

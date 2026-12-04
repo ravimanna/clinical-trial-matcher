@@ -287,8 +287,23 @@ async def test_list_pages_deterministically_and_omits_clause_detail(
 
 @pytest.mark.parametrize(
     "params",
-    [{"overall_status": "MAYBE"}, {"patient_id": "X" * 65}, {"nct_id": "N" * 21}, {"limit": 0}],
-    ids=["bad-status", "long-patient-id", "long-nct-id", "zero-limit"],
+    [
+        {"overall_status": "MAYBE"},
+        {"patient_id": "X" * 65},
+        {"nct_id": "N" * 21},
+        {"limit": 0},
+        # Malformed IDs are invalid input, as in the evaluate request and the detail paths.
+        {"patient_id": "MRN-12345"},
+        {"nct_id": "nct123"},
+    ],
+    ids=[
+        "bad-status",
+        "long-patient-id",
+        "long-nct-id",
+        "zero-limit",
+        "malformed-patient-id",
+        "malformed-nct-id",
+    ],
 )
 async def test_list_rejects_invalid_filters(
     api_without_llm: httpx.AsyncClient, params: dict[str, Any]

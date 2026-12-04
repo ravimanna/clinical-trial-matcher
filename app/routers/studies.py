@@ -1,14 +1,11 @@
 """Study ingestion and catalog endpoints (US-1.2, US-1.4, US-1.5): HTTP transport only."""
 
-from typing import Annotated
-
-from fastapi import APIRouter, Path
+from fastapi import APIRouter
 
 from app.core.dependencies import IngestionActorContextDep, StudyServiceDep
 from app.routers.pagination import DEFAULT_LIMIT, LimitQuery, OffsetQuery
+from app.routers.params import NctIdPath
 from app.schemas.study import (
-    NCT_ID_MAX_LENGTH,
-    NCT_ID_PATTERN,
     PaginatedStudiesResponse,
     StudyDetailRead,
     StudyIngestRequest,
@@ -16,10 +13,6 @@ from app.schemas.study import (
 )
 
 router = APIRouter(prefix="/studies", tags=["studies"])
-
-# Same rule as the eligibility request: a malformed or oversized ID is invalid input (422),
-# never a "not found".
-NctIdPath = Annotated[str, Path(pattern=NCT_ID_PATTERN, max_length=NCT_ID_MAX_LENGTH)]
 
 
 # Static path registered before "/{nct_id}" so it can never be captured as a study ID.
@@ -29,9 +22,7 @@ async def ingest_studies(
     service: StudyServiceDep,
     actor: IngestionActorContextDep,
 ) -> StudyIngestResponse:
-    return await service.ingest_studies(
-        request, actor_id=actor.actor_id, actor_role=actor.actor_role
-    )
+    return await service.ingest_studies(request, actor)
 
 
 @router.get("", response_model=PaginatedStudiesResponse)

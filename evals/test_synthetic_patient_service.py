@@ -66,7 +66,7 @@ async def test_get_patient_returns_full_profile(db_session: AsyncSession) -> Non
     service = _service(db_session)
     await service.seed(load_core_scenarios(), ACTOR)
 
-    patient = await service.get("SYNTH-PT-001")
+    patient = await service.get_patient("SYNTH-PT-001")
 
     assert patient.patient_id == "SYNTH-PT-001"
     assert patient.conditions[0].code == "C50.911"
@@ -75,7 +75,7 @@ async def test_get_patient_returns_full_profile(db_session: AsyncSession) -> Non
 
 async def test_get_patient_raises_not_found(db_session: AsyncSession) -> None:
     with pytest.raises(ResourceNotFoundError, match="SYNTH-PT-404"):
-        await _service(db_session).get("SYNTH-PT-404")
+        await _service(db_session).get_patient("SYNTH-PT-404")
 
 
 # --- generate ---------------------------------------------------------------------------------
@@ -94,7 +94,7 @@ def _ids(patients: list[SyntheticPatientSummaryRead]) -> list[str]:
 async def _profiles(service: SyntheticPatientService, patient_ids: list[str]) -> list[dict]:
     """Full stored profiles minus identity and timestamps, for content comparison."""
     excluded = {"id", "patient_id", "created_at", "updated_at"}
-    return [(await service.get(pid)).model_dump(exclude=excluded) for pid in patient_ids]
+    return [(await service.get_patient(pid)).model_dump(exclude=excluded) for pid in patient_ids]
 
 
 async def test_generate_continues_numbering_after_existing_patients(

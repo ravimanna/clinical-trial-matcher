@@ -1,12 +1,12 @@
 """Eligibility endpoints (US-2.4): evaluate one pair, list matches. HTTP transport only."""
 
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 
 from app.core.dependencies import ClinicalActorContextDep, EligibilityServiceDep
 from app.routers.pagination import DEFAULT_LIMIT, LimitQuery, OffsetQuery
+from app.routers.params import NctIdQuery, PatientIdQuery
 from app.schemas.eligibility import (
     EligibilityEvaluateRequest,
     EligibilityStatus,
@@ -14,13 +14,8 @@ from app.schemas.eligibility import (
     TrialMatchDetailRead,
     TrialMatchRead,
 )
-from app.schemas.study import NCT_ID_MAX_LENGTH
 
 router = APIRouter(prefix="/eligibility", tags=["eligibility"])
-
-# Mirror the column sizes, so oversized filters are a 422 rather than a database error.
-PatientIdQuery = Annotated[str | None, Query(max_length=64)]
-NctIdQuery = Annotated[str | None, Query(max_length=NCT_ID_MAX_LENGTH)]
 
 
 @router.post(

@@ -12,16 +12,11 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.clients import (
-    ClinicalTrialsClient,
-    NormalizedFacilityLocation,
-    NormalizedStudy,
-    normalize_age_years,
-    normalize_sex,
-)
+from app.clients import ClinicalTrialsClient, normalize_age_years, normalize_sex
 from app.core.exceptions import ExternalIntegrationError
 from app.core.middleware import REQUEST_ID_HEADER
 from app.main import create_app
+from app.schemas.ingestion import NormalizedFacilityLocation, NormalizedStudy
 from evals.ctgov_fakes import TEST_BASE_URL, ScriptedTransport, SleepSpy, Step
 
 

@@ -580,7 +580,9 @@ async def _ingest_audited(session: AsyncSession, study: dict[str, Any]) -> None:
         StudyRepository(session),
         FacilityRepository(session),
         AuditLogRepository(session),
-    ).ingest_studies(StudyIngestRequest(), actor_id="system", actor_role="INGESTION_SERVICE")
+    ).ingest_studies(
+        StudyIngestRequest(), ActorContext(actor_id="system", actor_role="INGESTION_SERVICE")
+    )
     await session.commit()
 
 

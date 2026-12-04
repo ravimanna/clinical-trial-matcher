@@ -128,13 +128,15 @@ class SyntheticPatientService:
     # Reads are defined last on purpose: a method named `list` shadows the builtin inside the
     # class body, so any later signature annotated `list[...]` would resolve to this method.
 
-    async def get(self, patient_id: str) -> SyntheticPatientRead:
+    async def get_patient(self, patient_id: str) -> SyntheticPatientRead:
         patient = await self._patients.get_by_patient_id(patient_id)
         if patient is None:
             raise ResourceNotFoundError(f"Synthetic patient {patient_id} not found.")
         return SyntheticPatientRead.model_validate(patient)
 
-    async def list(self, *, limit: int = 20, offset: int = 0) -> PaginatedSyntheticPatientsResponse:
+    async def list_patients(
+        self, *, limit: int = 20, offset: int = 0
+    ) -> PaginatedSyntheticPatientsResponse:
         items, total = await self._patients.list_patients(limit=limit, offset=offset)
         return PaginatedSyntheticPatientsResponse(
             items=[SyntheticPatientSummaryRead.model_validate(item) for item in items],

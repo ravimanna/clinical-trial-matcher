@@ -4,15 +4,14 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
-import httpx
 from fastapi import FastAPI
-from openai import AsyncOpenAI
 
 from app.core.config import get_settings
 from app.core.database import engine
 from app.core.error_handlers import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
+from app.core.upstream_clients import open_upstream_clients
 from app.routers import audit_logs, eligibility, facilities, health, patients, studies
 
 logger = logging.getLogger(__name__)
@@ -28,26 +27,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         "app.started",
         extra={"app_name": settings.APP_NAME, "app_environment": settings.ENVIRONMENT},
     )
-    async with AsyncExitStack() as clients:
-        # One pooled client per upstream for the app's lifetime; closed (with its connections)
-        # on shutdown.
-        app.state.http_client = await clients.enter_async_context(
-            httpx.AsyncClient(timeout=settings.HTTP_TIMEOUT_SECONDS)
-        )
-        # AsyncOpenAI refuses to construct without a key, so it is optional: without one, only
-        # LLM-backed evaluations fail (502 OPENAI_UNAVAILABLE); everything else still runs.
-        api_key = settings.OPENAI_API_KEY.get_secret_value()
-        app.state.openai_client = (
-            await clients.enter_async_context(
-                AsyncOpenAI(
-                    api_key=api_key,
-                    timeout=settings.OPENAI_TIMEOUT_SECONDS,
-                    max_retries=settings.OPENAI_MAX_RETRIES,
-                )
-            )
-            if api_key
-            else None
-        )
+    async with AsyncExitStack() as stack:
+        clients = await open_upstream_clients(settings, stack)
+        app.state.http_client = clients.http
+        app.state.openai_client = clients.openai
         yield
     await engine.dispose()
     logger.info("app.stopped")

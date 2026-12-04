@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.clinical_trials import ClinicalTrialsClient
 from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
+from app.core.config import Settings, get_settings
 from app.core.database import get_db_session
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.facility_repository import FacilityRepository
@@ -43,6 +44,7 @@ from app.services.synthetic_patient_service import SyntheticPatientService
 # so a bare Depends(get_db_session) yields a second session/transaction in the same request.
 # Enforced by evals/test_architecture_guardrails.py.
 DbSessionDep = Annotated[AsyncSession, Depends(get_db_session, scope="function")]
+SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
 # --- Private factories (composed only into services below) -----------------------------------
@@ -153,7 +155,7 @@ EligibilityServiceDep = Annotated[EligibilityService, Depends(get_eligibility_se
 
 # --- Request actor (who is writing, for the audit ledger) -------------------------------------
 
-DEFAULT_ACTOR_ID = "system"
+_DEFAULT_ACTOR_ID = "system"
 
 # Lengths mirror audit_logs.actor_id / actor_role: oversized headers are a 422, not a DB error.
 _ActorIdHeader = Annotated[str, Header(alias="X-Actor-ID", min_length=1, max_length=100)]
@@ -167,7 +169,7 @@ def _actor_context_dependency(default_role: str) -> Callable[..., ActorContext]:
     """
 
     def _get_actor_context(
-        actor_id: _ActorIdHeader = DEFAULT_ACTOR_ID,
+        actor_id: _ActorIdHeader = _DEFAULT_ACTOR_ID,
         actor_role: _ActorRoleHeader = default_role,
     ) -> ActorContext:
         return ActorContext(actor_id=actor_id, actor_role=actor_role)

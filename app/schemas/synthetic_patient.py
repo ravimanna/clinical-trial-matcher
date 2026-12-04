@@ -15,6 +15,8 @@ from app.schemas.pagination import Page
 # The `SYNTH-` prefix makes every record unmistakable for a real medical record number.
 SYNTHETIC_PATIENT_ID_PREFIX = "SYNTH-PT-"
 SYNTHETIC_PATIENT_ID_PATTERN = rf"^{SYNTHETIC_PATIENT_ID_PREFIX}[A-Za-z0-9_-]+$"
+# Mirrors synthetic_patients.patient_id (String(64)).
+SYNTHETIC_PATIENT_ID_MAX_LENGTH = 64
 MAX_SEED_BATCH_SIZE = 100
 
 # Kept in step with app/domain/synthetic_patient_profiles SCENARIOS (asserted by a test);
@@ -64,7 +66,9 @@ class SyntheticPatientSeedItem(BaseModel):
     model_config = _STRICT
 
     # Lengths mirror the synthetic_patients columns, so oversized input is a 422, not a DB error.
-    patient_id: str = Field(pattern=SYNTHETIC_PATIENT_ID_PATTERN, max_length=64)
+    patient_id: str = Field(
+        pattern=SYNTHETIC_PATIENT_ID_PATTERN, max_length=SYNTHETIC_PATIENT_ID_MAX_LENGTH
+    )
     age_years: int | None = Field(default=None, ge=0, le=120)
     sex: PatientSex | None = None
     conditions: list[PatientCondition] = Field(default_factory=list)

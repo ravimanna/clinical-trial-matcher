@@ -1,11 +1,10 @@
 """Synthetic patient registry endpoints (US-2.1): seed, generate, list, get. HTTP transport only."""
 
-from typing import Annotated
-
-from fastapi import APIRouter, Path
+from fastapi import APIRouter
 
 from app.core.dependencies import SeedActorContextDep, SyntheticPatientServiceDep
 from app.routers.pagination import DEFAULT_LIMIT, LimitQuery, OffsetQuery
+from app.routers.params import PatientIdPath
 from app.schemas.synthetic_patient import (
     PaginatedSyntheticPatientsResponse,
     SyntheticPatientGenerateRequest,
@@ -16,9 +15,6 @@ from app.schemas.synthetic_patient import (
 )
 
 router = APIRouter(prefix="/patients", tags=["patients"])
-
-# Mirrors synthetic_patients.patient_id, so oversized input is a 422 rather than a lookup.
-PatientIdPath = Annotated[str, Path(max_length=64)]
 
 
 @router.post(
@@ -58,11 +54,11 @@ async def list_patients(
     limit: LimitQuery = DEFAULT_LIMIT,
     offset: OffsetQuery = 0,
 ) -> PaginatedSyntheticPatientsResponse:
-    return await service.list(limit=limit, offset=offset)
+    return await service.list_patients(limit=limit, offset=offset)
 
 
 @router.get("/{patient_id}", response_model=SyntheticPatientRead)
 async def get_patient(
     patient_id: PatientIdPath, service: SyntheticPatientServiceDep
 ) -> SyntheticPatientRead:
-    return await service.get(patient_id)
+    return await service.get_patient(patient_id)

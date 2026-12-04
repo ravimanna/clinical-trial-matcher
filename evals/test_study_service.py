@@ -19,6 +19,7 @@ from app.repositories import (
     verify_entry,
 )
 from app.schemas import StudyIngestRequest, StudyIngestResponse
+from app.schemas.actor_context import ActorContext
 from app.services import StudyService
 from evals.ctgov_fakes import (
     ScriptedTransport,
@@ -56,7 +57,8 @@ async def _ingest(
 ) -> StudyIngestResponse:
     """Ingest as the default system actor (tests that assert on actors call the service)."""
     return await service.ingest_studies(
-        request or StudyIngestRequest(), actor_id="system", actor_role="INGESTION_SERVICE"
+        request or StudyIngestRequest(),
+        ActorContext(actor_id="system", actor_role="INGESTION_SERVICE"),
     )
 
 
@@ -78,7 +80,8 @@ async def test_ingest_writes_verifiable_study_ingested_audit_per_study(
     service = _service(db_session, ScriptedTransport(_two_studies_sharing_a_hospital()))
 
     await service.ingest_studies(
-        StudyIngestRequest(), actor_id="coordinator-7", actor_role="CLINICAL_COORDINATOR"
+        StudyIngestRequest(),
+        ActorContext(actor_id="coordinator-7", actor_role="CLINICAL_COORDINATOR"),
     )
 
     entries = list(await db_session.scalars(select(AuditLog).order_by(AuditLog.entity_id)))

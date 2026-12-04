@@ -24,6 +24,7 @@ from pydantic import (
 from app.schemas.pagination import Page
 from app.schemas.study import NCT_ID_MAX_LENGTH, NCT_ID_PATTERN
 from app.schemas.synthetic_patient import (
+    SYNTHETIC_PATIENT_ID_MAX_LENGTH,
     SYNTHETIC_PATIENT_ID_PATTERN,
     PatientBiomarker,
     PatientCondition,
@@ -283,7 +284,9 @@ class PatientClinicalContext(BaseModel):
 class EligibilityEvaluateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    patient_id: str = Field(pattern=SYNTHETIC_PATIENT_ID_PATTERN, max_length=64)
+    patient_id: str = Field(
+        pattern=SYNTHETIC_PATIENT_ID_PATTERN, max_length=SYNTHETIC_PATIENT_ID_MAX_LENGTH
+    )
     nct_id: str = Field(pattern=NCT_ID_PATTERN, max_length=NCT_ID_MAX_LENGTH)
     force_llm: bool = Field(
         default=False,

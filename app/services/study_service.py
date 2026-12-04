@@ -9,6 +9,7 @@ from app.core.exceptions import ResourceNotFoundError
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.facility_repository import FacilityRepository
 from app.repositories.study_repository import StudyRepository
+from app.schemas.actor_context import ActorContext
 from app.schemas.study import (
     PaginatedStudiesResponse,
     StudyDetailRead,
@@ -36,7 +37,7 @@ class StudyService:
         self._audit = audit_log_repository
 
     async def ingest_studies(
-        self, request: StudyIngestRequest, *, actor_id: str, actor_role: str
+        self, request: StudyIngestRequest, actor: ActorContext
     ) -> StudyIngestResponse:
         """Fetch, upsert, and audit one page of studies inside the caller's single transaction.
 
@@ -64,8 +65,8 @@ class StudyService:
                 entity_type=AUDIT_ENTITY_STUDY,
                 entity_id=normalized.nct_id,
                 action=AUDIT_ACTION_STUDY_INGESTED,
-                actor_id=actor_id,
-                actor_role=actor_role,
+                actor_id=actor.actor_id,
+                actor_role=actor.actor_role,
                 reason_for_change=INGESTION_REASON,
                 payload_snapshot=normalized.model_dump(mode="json"),
             )
