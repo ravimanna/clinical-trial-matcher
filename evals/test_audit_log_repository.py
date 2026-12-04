@@ -11,11 +11,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuditLog
-from app.repositories import AuditLogRepository, compute_payload_sha256
+from app.repositories import AuditLogRepository, compute_payload_sha256, verify_entry
+from evals.helpers import stepping_clock
 
 STUDY_UUID = uuid.UUID("2b0f4c1e-6a3d-4c8e-9f11-0a1b2c3d4e5f")
 SYNCED_AT = datetime(2026, 11, 20, 8, 30, 0, 123456, tzinfo=UTC)
@@ -149,7 +151,8 @@ async def test_log_event_flushes_row_with_generated_id_and_utc_timestamp(
     )
     assert (entry.actor_id, entry.actor_role) == ("system", "INGESTION_SERVICE")
     assert entry.reason_for_change == "Scheduled ClinicalTrials.gov sync"
-    assert entry.payload_sha256 == compute_payload_sha256(_payload())
+    assert (entry.digest_version, verify_entry(entry)) == (2, True)
+    assert isinstance(entry.sequence, int)  # assigned by Postgres, fetched at flush
     assert db_session.in_transaction()  # the repository flushed but did not commit
 
 
@@ -175,7 +178,10 @@ async def test_snapshot_is_stored_as_verifiable_jsonb(db_session: AsyncSession) 
     assert row.study_id == str(STUDY_UUID)
     assert row.synced_at == str(SYNCED_AT)
     # Tamper evidence: re-hashing what Postgres holds reproduces the recorded digest.
-    assert compute_payload_sha256(row.snapshot) == row.payload_sha256
+    stored = await db_session.scalar(
+        select(AuditLog).where(AuditLog.id == entry.id).execution_options(populate_existing=True)
+    )
+    assert stored is not None and verify_entry(stored)
 
 
 async def test_uncommitted_event_is_discarded_on_rollback(db_session: AsyncSession) -> None:
@@ -216,17 +222,15 @@ T0 = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
 @pytest.fixture
 async def ledger(db_session: AsyncSession) -> AuditLogRepository:
     """Four events with distinct, known timestamps (newest last in this list)."""
-    repository = AuditLogRepository(db_session)
+    repository = AuditLogRepository(db_session, clock=stepping_clock(T0))
     arranged = [
         ("Study", "NCT09990001", "STUDY_INGESTED"),
         ("Study", "NCT09990002", "STUDY_INGESTED"),
         ("Patient", "SYNTH-PT-0001", "COHORT_SCREENING"),
         ("Study", "NCT09990001", "HUMAN_IN_THE_LOOP_SIGNOFF"),
     ]
-    for minutes, (entity_type, entity_id, action) in enumerate(arranged):
-        entry = await _log(repository, entity_type=entity_type, entity_id=entity_id, action=action)
-        # Postgres now() is the transaction start, so give each event its own instant.
-        entry.recorded_at_utc = T0 + timedelta(minutes=minutes)
+    for entity_type, entity_id, action in arranged:
+        await _log(repository, entity_type=entity_type, entity_id=entity_id, action=action)
     await db_session.commit()
     return repository
 
@@ -247,16 +251,67 @@ async def test_list_events_returns_newest_first(ledger: AuditLogRepository) -> N
     ]
 
 
-async def test_list_events_breaks_timestamp_ties_by_id_desc(db_session: AsyncSession) -> None:
-    repository = AuditLogRepository(db_session)
-    for entity_id in ("NCT09990001", "NCT09990002", "NCT09990003"):
-        entry = await _log(repository, entity_id=entity_id)
-        entry.recorded_at_utc = T0
+async def test_list_events_breaks_timestamp_ties_newest_written_first(
+    db_session: AsyncSession,
+) -> None:
+    repository = AuditLogRepository(db_session, clock=lambda: T0)
+    # Five entries: a fallback to random-UUID order would pass by chance only 1 time in 120.
+    written = [f"NCT0999000{n}" for n in range(1, 6)]
+    for entity_id in written:
+        await _log(repository, entity_id=entity_id)
     await db_session.commit()
 
     entries, _ = await repository.list_events()
 
-    assert [e.id for e in entries] == sorted((e.id for e in entries), reverse=True)
+    assert [e.entity_id for e in entries] == written[::-1]
+
+
+async def test_entries_in_one_transaction_get_their_own_time_in_written_order(
+    db_session: AsyncSession,
+) -> None:
+    # Postgres now() would give both the transaction's start time; the application clock does not.
+    repository = AuditLogRepository(db_session)
+    first = await _log(repository, entity_id="NCT09990001")
+    second = await _log(repository, entity_id="NCT09990002")
+
+    assert first.recorded_at_utc < second.recorded_at_utc
+    assert first.sequence < second.sequence
+
+
+async def test_naive_clock_is_rejected(db_session: AsyncSession) -> None:
+    repository = AuditLogRepository(db_session, clock=lambda: datetime(2026, 11, 20, 9, 0))
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        await _log(repository)
+
+
+# --- Database-level immutability ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE audit_logs SET actor_id = 'someone-else' WHERE id = :id",
+        "DELETE FROM audit_logs WHERE id = :id",
+        "TRUNCATE audit_logs",
+    ],
+    ids=["update", "delete", "truncate"],
+)
+async def test_database_rejects_changing_written_entries(
+    db_session: AsyncSession, statement: str
+) -> None:
+    entry = await _log(AuditLogRepository(db_session))
+    await db_session.commit()
+    params = {"id": entry.id} if ":id" in statement else {}
+
+    with pytest.raises(DBAPIError, match="append-only"):
+        async with db_session.begin_nested():
+            await db_session.execute(text(statement), params)
+
+    stored = await db_session.execute(
+        text("SELECT actor_id FROM audit_logs WHERE id = :id"), {"id": entry.id}
+    )
+    assert stored.scalar_one() == "system"
 
 
 @pytest.mark.parametrize(

@@ -97,7 +97,7 @@ async def test_schema_is_migrated_to_head(db_session: AsyncSession) -> None:
         text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
     )
 
-    assert version.scalar_one() == "0005_model_reported_confidence"
+    assert version.scalar_one() == "0006_audit_ledger_hardening"
     assert extension.scalar_one_or_none() == 1
 
 

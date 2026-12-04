@@ -16,7 +16,7 @@ from app.repositories import (
     AuditLogRepository,
     FacilityRepository,
     StudyRepository,
-    compute_payload_sha256,
+    verify_entry,
 )
 from app.schemas import StudyIngestRequest, StudyIngestResponse
 from app.services import StudyService
@@ -88,7 +88,7 @@ async def test_ingest_writes_verifiable_study_ingested_audit_per_study(
         assert (entry.actor_id, entry.actor_role) == ("coordinator-7", "CLINICAL_COORDINATOR")
         assert entry.reason_for_change == "ClinicalTrials.gov v2 protocol ingestion"
         assert entry.payload_snapshot["nct_id"] == entry.entity_id
-        assert compute_payload_sha256(entry.payload_snapshot) == entry.payload_sha256
+        assert verify_entry(entry)
 
 
 async def test_reingestion_counts_created_versus_updated(db_session: AsyncSession) -> None:
