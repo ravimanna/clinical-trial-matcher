@@ -17,6 +17,7 @@ from app.schemas import (
     TrialClinicalAssessment,
     TrialCriteriaContext,
 )
+from app.services.eligibility_criteria import split_eligibility_criteria
 from evals.helpers import SYNTHETIC_CRITERIA
 
 pytestmark = pytest.mark.live
@@ -26,6 +27,7 @@ TRIAL = TrialCriteriaContext(
     brief_title="Synthetic Study of Drug X in HER2+ Breast Cancer",
     conditions=["HER2-positive Breast Cancer"],
     eligibility_criteria_raw=SYNTHETIC_CRITERIA,
+    criteria=split_eligibility_criteria(SYNTHETIC_CRITERIA),
     min_age_years=18,
     max_age_years=75,
     sex="FEMALE",
@@ -58,5 +60,12 @@ async def test_openai_strict_mode_accepts_the_assessment_schema() -> None:
 
     assert isinstance(result, TrialClinicalAssessment)
     assert result.clause_evaluations, "the model returned no clause evaluations"
+    # Strict mode accepted the criterion_id field, and every numbered item got an answer (after
+    # at most one follow-up), otherwise a "Criteria not evaluated" flag names the gap.
+    answered = {c.criterion_id for c in result.clause_evaluations}
+    unevaluated = {"I1", "I2", "I3", "E1"} - answered
+    assert not unevaluated or any(
+        flag.startswith("Criteria not evaluated") for flag in result.missing_information_flags
+    )
     # The chart has no LVEF, so the guardrail must never let this pair come back ELIGIBLE.
     assert result.overall_status is not EligibilityStatus.ELIGIBLE

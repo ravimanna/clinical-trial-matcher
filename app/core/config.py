@@ -29,7 +29,9 @@ class Settings(BaseSettings):
     # Empty by default so tests and non-LLM endpoints run without credentials.
     OPENAI_API_KEY: SecretStr = SecretStr("")
     OPENAI_ELIGIBILITY_MODEL: str = "gpt-4o-mini"
-    OPENAI_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    # Per attempt. Long trials need a long answer: a 31-item follow-up took ~40 s with
+    # gpt-4o-mini and timed out at 30 s. Worst case per call is this x (1 + OPENAI_MAX_RETRIES).
+    OPENAI_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0)
     # The SDK's own bounded exponential backoff (timeouts, 429, 5xx) before a call is reported.
     OPENAI_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
 

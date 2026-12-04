@@ -9,9 +9,17 @@ from fastapi import FastAPI
 
 from app.core.config import get_settings
 from app.core.exceptions import DomainError, ExternalIntegrationError, ResourceNotFoundError
-from app.core.logging import StructuredJsonFormatter, request_id_ctx
+from app.core.logging import (
+    THIRD_PARTY_LOG_LEVEL_FLOORS,
+    StructuredJsonFormatter,
+    configure_logging,
+    request_id_ctx,
+)
 from app.core.middleware import REQUEST_ID_HEADER
 from app.main import create_app
+from app.schemas import PatientClinicalContext, TrialCriteriaContext
+from evals.ctgov_fakes import ScriptedTransport
+from evals.openai_fakes import ELIGIBLE_PAYLOAD, chat_completion_response, fake_reasoner
 
 
 @pytest.fixture
@@ -188,3 +196,55 @@ def test_formatter_emits_single_line_json_with_extras() -> None:
     assert payload["message"] == "hello\nworld"
     assert payload["nct_id"] == "NCT01234567"
     assert {"timestamp_utc", "logger"} <= payload.keys()
+
+
+# --- Third-party payload loggers --------------------------------------------------------------
+
+# A chart value that the OpenAI SDK would copy into its DEBUG "Request options" log line.
+CHART_SENTINEL = "Synthetic-chart-sentinel-7Q"
+
+
+@pytest.fixture
+def restore_logging() -> Iterator[None]:
+    """configure_logging() rewires the root logger; put it back so later tests are unaffected."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    saved_floors = {name: logging.getLogger(name).level for name in THIRD_PARTY_LOG_LEVEL_FLOORS}
+    yield
+    root.handlers[:] = saved_handlers
+    root.setLevel(saved_level)
+    for name, level in saved_floors.items():
+        logging.getLogger(name).setLevel(level)
+
+
+async def _reason_over_chart_with_debug_logging() -> None:
+    patient = PatientClinicalContext(patient_id="SYNTH-PT-001", medications=[CHART_SENTINEL])
+    trial = TrialCriteriaContext(nct_id="NCT09990001", brief_title="Synthetic", sex="ALL")
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+    await fake_reasoner(transport).assess(trial, patient)
+
+
+async def test_debug_logging_never_dumps_llm_request_payloads(
+    restore_logging: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure_logging(debug=True)
+
+    await _reason_over_chart_with_debug_logging()
+
+    out = capsys.readouterr().out
+    assert "clinical_reasoning.completed" in out  # our own logs still reach stdout
+    assert CHART_SENTINEL not in out
+    assert not logging.getLogger("openai._base_client").isEnabledFor(logging.DEBUG)
+    assert logging.getLogger("app.clients").isEnabledFor(logging.DEBUG)
+
+
+async def test_payload_check_detects_sdk_debug_logging(
+    restore_logging: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Negative control: without the floor, the SDK really does log the chart under DEBUG.
+    configure_logging(debug=True)
+    logging.getLogger("openai").setLevel(logging.DEBUG)
+
+    await _reason_over_chart_with_debug_logging()
+
+    assert CHART_SENTINEL in capsys.readouterr().out

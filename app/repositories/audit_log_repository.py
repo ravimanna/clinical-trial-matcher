@@ -1,8 +1,8 @@
 """Append-only 21 CFR Part 11 audit ledger (US-1.5).
 
-`AuditLogRepository` deliberately exposes only an append (`log_event()`) and a read
-(`list_events()`). There are no update or delete methods, and a database trigger (migration
-0006) rejects UPDATE/DELETE/TRUNCATE issued any other way.
+`AuditLogRepository` deliberately exposes only an append (`log_event()`) and reads
+(`list_events()`, `latest_event()`, `get_event()`). There are no update or delete methods, and a
+database trigger (migration 0006) rejects UPDATE/DELETE/TRUNCATE issued any other way.
 
 Each entry carries a SHA-256 digest so later tampering is detectable by re-hashing it:
 - digest_version 1 (entries written before migration 0006): the snapshot only.
@@ -13,6 +13,7 @@ Each entry carries a SHA-256 digest so later tampering is detectable by re-hashi
 
 import hashlib
 import json
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -152,4 +153,28 @@ class AuditLogRepository:
             # Integrity checks must see what Postgres holds now, not identity-map copies cached
             # earlier in this session (which would mask tampering done outside the ORM).
             populate_existing=True,
+        )
+
+    async def latest_event(
+        self, *, entity_type: str, entity_id: str, action: str
+    ) -> AuditLog | None:
+        """The most recently written matching entry (by insertion `sequence`), if any."""
+        return await self._session.scalar(
+            select(AuditLog)
+            .where(
+                AuditLog.entity_type == entity_type,
+                AuditLog.entity_id == entity_id,
+                AuditLog.action == action,
+            )
+            .order_by(AuditLog.sequence.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
+    async def get_event(self, entry_id: uuid.UUID) -> AuditLog | None:
+        # populate_existing: callers verify the entry, so it must be what Postgres holds now.
+        return await self._session.scalar(
+            select(AuditLog)
+            .where(AuditLog.id == entry_id)
+            .execution_options(populate_existing=True)
         )

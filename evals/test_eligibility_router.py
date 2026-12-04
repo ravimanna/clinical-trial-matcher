@@ -1,5 +1,6 @@
 """`/api/v1/eligibility` end-to-end via ASGITransport (US-2.4): real stack and a fake OpenAI."""
 
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
@@ -14,6 +15,7 @@ from app.models import AuditLog, TrialMatch
 from evals.ctgov_fakes import ScriptedTransport
 from evals.helpers import (
     ALL_COMERS_STUDY_NCT_ID,
+    CORE_SCENARIOS_FIXTURE,
     FEMALE_STUDY_NCT_ID,
     ApiClientFactory,
     assert_problem,
@@ -96,7 +98,7 @@ async def test_evaluate_returns_match_and_audits_actor_with_default_coordinator_
     assert body["model_reported_confidence"] == MISSING_LVEF_PAYLOAD["model_reported_confidence"]
     assert (body["is_stale"], body["review_status"]) == (False, "PENDING_REVIEW")
     assert body["llm_model"] == TEST_MODEL
-    assert len(body["clause_evaluations"]) == 2
+    assert len(body["clause_evaluations"]) == 4
     internal = {"synthetic_patient_id", "study_id", "study_last_synced_at", "patient_updated_at"}
     assert not internal & body.keys()
     entry = await seeded.scalar(select(AuditLog))
@@ -278,6 +280,7 @@ async def test_list_pages_deterministically_and_omits_clause_detail(
     assert len(ids) == len(set(ids)) == 3
     item = pages[0]["items"][0]
     assert "clause_evaluations" not in item and "summary_rationale" not in item
+    assert "evaluated_criteria" not in item and "evaluated_criteria_raw" not in item
     # Newest first: the last evaluation (PT-006) heads the list.
     assert item["patient_id"] == "SYNTH-PT-006"
 
@@ -291,5 +294,52 @@ async def test_list_rejects_invalid_filters(
     api_without_llm: httpx.AsyncClient, params: dict[str, Any]
 ) -> None:
     response = await api_without_llm.get(MATCHES_URL, params=params)
+
+    assert response.status_code == 422
+
+
+# --- GET /matches/{match_id} ------------------------------------------------------------------
+
+
+async def test_match_detail_returns_the_chart_as_evaluated_without_location(
+    seeded: AsyncSession, api_with_llm: ApiWithLlm
+) -> None:
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+    async with api_with_llm(transport) as api:
+        # Re-seed through the API, so the chart versions are in the audit ledger as in production.
+        seed = await api.post(
+            "/api/v1/patients/seed",
+            content=CORE_SCENARIOS_FIXTURE.read_bytes(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert seed.status_code == 200
+        match_id = (await api.post(EVALUATE_URL, json=_body("SYNTH-PT-001"))).json()["id"]
+
+        response = await api.get(f"{MATCHES_URL}/{match_id}")
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["evaluated_patient_chart"]["patient_id"] == "SYNTH-PT-001"
+    assert body["evaluated_patient_chart_verified"] is True
+    assert (
+        not {"city", "zip_code", "latitude", "longitude"} & body["evaluated_patient_chart"].keys()
+    )
+    assert [c["criterion_id"] for c in body["evaluated_criteria"]] == ["I1", "I2", "I3", "E1"]
+    assert body["criteria_changed_since_evaluation"] is False
+    assert body["patient_chart_changed_since_evaluation"] is False
+    # The fixture study is written without the audit, so it is fingerprinted but unreferenced.
+    assert (body["evaluated_study"], body["evaluated_study_verified"]) == (None, False)
+    assert body["evaluated_study_sha256"] is not None
+    assert body["study_changed_since_evaluation"] is False
+
+
+async def test_unknown_match_detail_is_404(api_without_llm: httpx.AsyncClient) -> None:
+    response = await api_without_llm.get(f"{MATCHES_URL}/{uuid.uuid4()}")
+
+    assert_problem(response, 404, "RESOURCE_NOT_FOUND")
+
+
+async def test_malformed_match_id_is_422(api_without_llm: httpx.AsyncClient) -> None:
+    response = await api_without_llm.get(f"{MATCHES_URL}/not-a-uuid")
 
     assert response.status_code == 422

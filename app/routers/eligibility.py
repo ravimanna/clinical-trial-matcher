@@ -1,5 +1,6 @@
 """Eligibility endpoints (US-2.4): evaluate one pair, list matches. HTTP transport only."""
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Query
@@ -10,6 +11,7 @@ from app.schemas.eligibility import (
     EligibilityEvaluateRequest,
     EligibilityStatus,
     PaginatedTrialMatchesResponse,
+    TrialMatchDetailRead,
     TrialMatchRead,
 )
 from app.schemas.study import NCT_ID_MAX_LENGTH
@@ -56,3 +58,16 @@ async def list_matches(
         nct_id=nct_id,
         overall_status=overall_status,
     )
+
+
+@router.get(
+    "/matches/{match_id}",
+    response_model=TrialMatchDetailRead,
+    description=(
+        "One match in full, for clinician review: the criteria as evaluated, the patient chart "
+        "as the model saw it (rebuilt from the audit ledger and verified), and whether either "
+        "has changed since."
+    ),
+)
+async def get_match(match_id: uuid.UUID, service: EligibilityServiceDep) -> TrialMatchDetailRead:
+    return await service.get_match(match_id)

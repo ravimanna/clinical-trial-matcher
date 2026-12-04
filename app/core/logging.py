@@ -91,6 +91,22 @@ class StructuredJsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str, ensure_ascii=False)
 
 
+# Third-party loggers that write raw request/response data at DEBUG, with the most verbose level
+# each may use even when DEBUG=true. The OpenAI SDK logs every request's full JSON body (the
+# patient chart sent for reasoning) and httpcore traces wire-level traffic; httpx at INFO logs
+# only method, URL, and status, which carry no chart data.
+THIRD_PARTY_LOG_LEVEL_FLOORS: dict[str, int] = {
+    "openai": logging.WARNING,
+    "httpcore": logging.WARNING,
+    "httpx": logging.INFO,
+}
+
+
+def _floor_third_party_loggers(root_level: int) -> None:
+    for name, floor in THIRD_PARTY_LOG_LEVEL_FLOORS.items():
+        logging.getLogger(name).setLevel(max(root_level, floor))
+
+
 def configure_logging(debug: bool, *, include_exception_messages: bool = False) -> None:
     """Route all application and server logs (uvicorn's too) to stdout as structured JSON."""
     handler = logging.StreamHandler(sys.stdout)
@@ -102,6 +118,8 @@ def configure_logging(debug: bool, *, include_exception_messages: bool = False) 
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(logging.DEBUG if debug else logging.INFO)
+    # DEBUG is for our own code; it must never turn on payload dumps in libraries.
+    _floor_third_party_loggers(root.level)
 
     # Uvicorn installs its own plain-text handlers; funnel them through the JSON root handler.
     for name in ("uvicorn", "uvicorn.error"):
