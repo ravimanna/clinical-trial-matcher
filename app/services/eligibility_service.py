@@ -11,7 +11,6 @@ leaves neither behind.
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -27,8 +26,9 @@ from app.core.audit_events import (
     AUDIT_ENTITY_SYNTHETIC_PATIENT,
     AUDIT_ENTITY_TRIAL_MATCH,
 )
+from app.core.clock import utc_now
 from app.core.exceptions import ExternalIntegrationError, ResourceNotFoundError
-from app.domain.eligibility_criteria import criteria_text_sha256, split_eligibility_criteria
+from app.domain.eligibility_criteria import split_eligibility_criteria
 from app.domain.eligibility_prefilter import evaluate_prefilter
 from app.domain.eligibility_verdict import (
     FORCED_LLM_REASON,
@@ -36,14 +36,16 @@ from app.domain.eligibility_verdict import (
     deterministic_assessment,
     finalize_llm_assessment,
 )
+from app.domain.input_fingerprint import (
+    changed_since_evaluation,
+    criteria_text_sha256,
+    evaluated_criteria_record,
+    record_sha256,
+)
 from app.models.audit_log import AuditLog
 from app.models.study import Study
 from app.models.synthetic_patient import SyntheticPatient
-from app.repositories.audit_log_repository import (
-    AuditLogRepository,
-    compute_payload_sha256,
-    verify_entry,
-)
+from app.repositories.audit_log_repository import AuditLogRepository, verify_entry
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
 from app.repositories.trial_match_repository import TrialMatchRepository
@@ -67,35 +69,12 @@ logger = logging.getLogger(__name__)
 RecordT = TypeVar("RecordT", bound=BaseModel)
 
 
-def record_sha256(record: BaseModel) -> str:
-    """Digest of exactly the data an evaluation used (canonical JSON, as the ledger hashes)."""
-    return compute_payload_sha256(record.model_dump(mode="json"))
-
-
 def _record_from_entry(entry: AuditLog, model: type[RecordT]) -> RecordT | None:
     """The record an evaluation would have used, rebuilt from an audit entry's snapshot."""
     try:
         return model.model_validate(entry.payload_snapshot)
     except ValidationError:
         return None
-
-
-def _changed(evaluated_sha256: str | None, current_sha256: str) -> bool | None:
-    return None if evaluated_sha256 is None else current_sha256 != evaluated_sha256
-
-
-def _evaluated_criteria_record(trial: TrialCriteriaContext) -> dict[str, Any]:
-    """What the model was asked, frozen with the match: the numbered items it had to answer, or
-    the raw text when the criteria could not be numbered, plus a digest of the source text.
-
-    Called only when the model ran, so the trial always has criteria text here.
-    """
-    raw = trial.eligibility_criteria_raw or ""
-    return {
-        "evaluated_criteria": [item.model_dump(mode="json") for item in trial.criteria],
-        "evaluated_criteria_raw": None if trial.criteria else raw,
-        "evaluated_criteria_sha256": criteria_text_sha256(raw),
-    }
 
 
 class EligibilityService:
@@ -179,7 +158,7 @@ class EligibilityService:
             llm_invoked=True,
             llm_model=reasoner.model,
             reason_for_change=LLM_REASON if prefilter.passed else FORCED_LLM_REASON,
-            **_evaluated_criteria_record(trial),
+            **evaluated_criteria_record(trial),
         )
 
     async def _record(
@@ -207,7 +186,7 @@ class EligibilityService:
                 **evaluation.assessment.model_dump(mode="json"),
                 llm_model=evaluation.llm_model,
                 force_llm=force_llm,
-                evaluated_at=datetime.now(UTC),
+                evaluated_at=utc_now(),
                 evaluated_criteria=evaluation.evaluated_criteria,
                 evaluated_criteria_raw=evaluation.evaluated_criteria_raw,
                 evaluated_criteria_sha256=evaluation.evaluated_criteria_sha256,
@@ -252,13 +231,13 @@ class EligibilityService:
                 "evaluated_patient_chart_verified": chart_verified,
                 "evaluated_study": study,
                 "evaluated_study_verified": study_verified,
-                "criteria_changed_since_evaluation": _changed(
+                "criteria_changed_since_evaluation": changed_since_evaluation(
                     match.evaluated_criteria_sha256, current_criteria
                 ),
-                "patient_chart_changed_since_evaluation": _changed(
+                "patient_chart_changed_since_evaluation": changed_since_evaluation(
                     match.evaluated_patient_sha256, current_chart
                 ),
-                "study_changed_since_evaluation": _changed(
+                "study_changed_since_evaluation": changed_since_evaluation(
                     match.evaluated_study_sha256, current_study
                 ),
             }

@@ -1,17 +1,22 @@
 """Idempotent persistence of the latest evaluation per (patient, study) pair (US-2.4)."""
 
 import uuid
-from datetime import UTC, datetime
 
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, defer
 
+from app.core.clock import utc_now
 from app.models.study import Study
 from app.models.synthetic_patient import SyntheticPatient
 from app.models.trial_match import TrialMatch
 from app.repositories.pagination import paginate
-from app.schemas.eligibility import EligibilityStatus, TrialMatchUpsertInput
+from app.schemas.eligibility import (
+    EligibilityStatus,
+    PatientClinicalContext,
+    StudyEvaluationRecord,
+    TrialMatchUpsertInput,
+)
 
 # Summary pages omit the rationale, clause list and evaluated criteria (several KB per row);
 # raiseload makes accidental access fail loudly.
@@ -26,28 +31,14 @@ _SUMMARY_ONLY = [
 # Natural keys and title for the DTOs; `updated_at` / `last_synced_at` feed `is_stale`.
 _PATIENT_KEYS = (SyntheticPatient.patient_id, SyntheticPatient.updated_at)
 _STUDY_KEYS = (Study.nct_id, Study.brief_title, Study.last_synced_at)
-# A single-match detail also compares the current chart and criteria text with what was
-# evaluated: exactly the PatientClinicalContext fields (still no location) and the criteria.
-_PATIENT_CHART = (
-    SyntheticPatient.age_years,
-    SyntheticPatient.sex,
-    SyntheticPatient.conditions,
-    SyntheticPatient.biomarkers,
-    SyntheticPatient.lab_results,
-    SyntheticPatient.medications,
-    SyntheticPatient.ecog_performance_status,
+# A single-match detail also compares the current chart and trial facts with what was evaluated,
+# so it loads exactly the columns behind PatientClinicalContext (which has no location) and
+# StudyEvaluationRecord. Derived from the records, so adding a field there cannot silently leave
+# it unloaded (and raising) here.
+_PATIENT_CHART = tuple(
+    getattr(SyntheticPatient, field) for field in PatientClinicalContext.model_fields
 )
-
-
-# Likewise the StudyEvaluationRecord columns (the hard-rule inputs and what the model is shown).
-_STUDY_FACTS = (
-    Study.overall_status,
-    Study.conditions,
-    Study.eligibility_criteria_raw,
-    Study.sex,
-    Study.min_age_years,
-    Study.max_age_years,
-)
+_STUDY_FACTS = tuple(getattr(Study, field) for field in StudyEvaluationRecord.model_fields)
 
 
 def _with_parent_keys(
@@ -101,7 +92,7 @@ class TrialMatchRepository:
         else:
             # Bumped on every re-evaluation, even with an identical verdict: each one is an
             # audited event and moves the pair to the top of the match list.
-            match.updated_at = datetime.now(UTC)
+            match.updated_at = utc_now()
         _apply_match_fields(match, data)
         await self._session.flush()
         if created:

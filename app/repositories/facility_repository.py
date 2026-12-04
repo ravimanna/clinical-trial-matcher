@@ -1,6 +1,5 @@
 """Canonical research-facility master data (US-1.3) and the facility directory query (US-1.4)."""
 
-import hashlib
 from collections.abc import Sequence
 
 from sqlalchemy import Select, func, select
@@ -9,49 +8,20 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from app.models.facility import Facility
 from app.repositories.pagination import paginate
-from app.schemas.ingestion import NormalizedFacilityLocation
-
-
-def _normalize_component(value: str | None) -> str:
-    return " ".join((value or "").strip().lower().split())
-
-
-def compute_facility_canonical_key(
-    facility_name: str, city: str | None, state: str | None, country: str | None
-) -> str:
-    """Deterministic SHA-256 natural key: one value per physical hospital across all studies."""
-    # Case/whitespace-insensitive so registry spelling noise cannot split one hospital in two;
-    # the "|" separator keeps ("A B", "C") distinct from ("A", "B C").
-    natural_key = "|".join(
-        _normalize_component(part) for part in (facility_name, city, state, country)
-    )
-    return hashlib.sha256(natural_key.encode("utf-8")).hexdigest()
-
-
-def location_canonical_key(location: NormalizedFacilityLocation) -> str:
-    return compute_facility_canonical_key(
-        location.facility_name, location.city, location.state, location.country
-    )
+from app.schemas.ingestion import NormalizedFacilityLocation, missing_field_updates
 
 
 def _missing_geo_updates(
-    *,
-    zip_code: str | None,
-    latitude: float | None,
-    longitude: float | None,
-    incoming: NormalizedFacilityLocation,
+    current: Facility | NormalizedFacilityLocation, incoming: NormalizedFacilityLocation
 ) -> dict[str, object]:
     """The single fill-only-missing geo rule, shared by the in-memory merge and the DB backfill.
 
-    Existing non-null values are never overwritten. Latitude/longitude are only ever taken
-    together: combining one entry's latitude with another's longitude could fabricate a point
-    that is neither hospital.
+    Latitude/longitude are only ever taken together: combining one entry's latitude with
+    another's longitude could fabricate a point that is neither hospital.
     """
-    updates: dict[str, object] = {}
-    if zip_code is None and incoming.zip_code is not None:
-        updates["zip_code"] = incoming.zip_code
+    updates = missing_field_updates(current, incoming, ("zip_code",))
     has_incoming_point = incoming.latitude is not None and incoming.longitude is not None
-    if latitude is None and longitude is None and has_incoming_point:
+    if current.latitude is None and current.longitude is None and has_incoming_point:
         updates["latitude"] = incoming.latitude
         updates["longitude"] = incoming.longitude
     return updates
@@ -60,12 +30,7 @@ def _missing_geo_updates(
 def _fill_missing_geo(
     current: NormalizedFacilityLocation, incoming: NormalizedFacilityLocation
 ) -> NormalizedFacilityLocation:
-    updates = _missing_geo_updates(
-        zip_code=current.zip_code,
-        latitude=current.latitude,
-        longitude=current.longitude,
-        incoming=incoming,
-    )
+    updates = _missing_geo_updates(current, incoming)
     return current.model_copy(update=updates) if updates else current
 
 
@@ -75,7 +40,7 @@ def _merge_locations(
     """Collapse duplicates by canonical key; first spelling wins, missing geo data is filled."""
     merged: dict[str, NormalizedFacilityLocation] = {}
     for location in locations:
-        key = location_canonical_key(location)
+        key = location.canonical_key
         current = merged.get(key)
         merged[key] = location if current is None else _fill_missing_geo(current, location)
     return merged
@@ -83,13 +48,7 @@ def _merge_locations(
 
 def _backfill(facility: Facility, incoming: NormalizedFacilityLocation) -> None:
     """Fill only missing values: curated non-null master data is never overwritten."""
-    updates = _missing_geo_updates(
-        zip_code=facility.zip_code,
-        latitude=facility.latitude,
-        longitude=facility.longitude,
-        incoming=incoming,
-    )
-    for field, value in updates.items():
+    for field, value in _missing_geo_updates(facility, incoming).items():
         setattr(facility, field, value)
 
 

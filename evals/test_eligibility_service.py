@@ -16,11 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients import LLMClinicalReasoner
 from app.core.exceptions import ExternalIntegrationError, ResourceNotFoundError
 from app.core.logging import StructuredJsonFormatter
-from app.domain.eligibility_criteria import criteria_text_sha256
 from app.domain.eligibility_verdict import (
     CRITERIA_UNAVAILABLE_REASON,
     MISSING_DEMOGRAPHICS_REASON,
 )
+from app.domain.input_fingerprint import criteria_text_sha256, record_sha256
 from app.models import AuditLog, TrialMatch
 from app.repositories import (
     AuditLogRepository,
@@ -45,7 +45,6 @@ from app.schemas import (
 )
 from app.schemas.eligibility import CRITERIA_UNAVAILABLE_FLAG
 from app.services import EligibilityService, StudyService, SyntheticPatientService
-from app.services.eligibility_service import record_sha256
 from evals.audit_tampering import tamper_with_snapshot
 from evals.ctgov_fakes import (
     ScriptedTransport,

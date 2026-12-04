@@ -2,18 +2,21 @@
 
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload, selectinload
 
+from app.core.clock import utc_now
 from app.models.facility import Facility
 from app.models.study import Study
 from app.models.study_facility import StudyFacility
-from app.repositories.facility_repository import location_canonical_key
 from app.repositories.pagination import paginate
-from app.schemas.ingestion import NormalizedFacilityLocation, NormalizedStudy
+from app.schemas.ingestion import (
+    NormalizedFacilityLocation,
+    NormalizedStudy,
+    missing_field_updates,
+)
 
 _WITH_SITES = selectinload(Study.study_facilities).joinedload(StudyFacility.facility)
 _SITE_DETAIL_FIELDS = ("recruitment_status", "local_contact_name", "local_contact_email")
@@ -25,16 +28,12 @@ def _merge_site_details(
     """Collapse a study's repeated listings of one hospital, keeping the first non-null details."""
     merged: dict[str, NormalizedFacilityLocation] = {}
     for location in locations:
-        key = location_canonical_key(location)
+        key = location.canonical_key
         current = merged.get(key)
         if current is None:
             merged[key] = location
             continue
-        updates = {
-            field: getattr(location, field)
-            for field in _SITE_DETAIL_FIELDS
-            if getattr(current, field) is None and getattr(location, field) is not None
-        }
+        updates = missing_field_updates(current, location, _SITE_DETAIL_FIELDS)
         if updates:
             merged[key] = current.model_copy(update=updates)
     return merged
@@ -54,7 +53,7 @@ def _apply_study_fields(study: Study, normalized: NormalizedStudy) -> None:
     study.healthy_volunteers = normalized.healthy_volunteers
     # Python clock, not the server default: Postgres now() is the transaction start time, so
     # every study in one ingestion batch would otherwise share an identical timestamp.
-    study.last_synced_at = datetime.now(UTC)
+    study.last_synced_at = utc_now()
 
 
 def _sync_study_facilities(
@@ -77,9 +76,8 @@ def _sync_study_facilities(
         if link is None:
             link = StudyFacility(facility=facility)
             study.study_facilities.append(link)
-        link.recruitment_status = site.recruitment_status
-        link.local_contact_name = site.local_contact_name
-        link.local_contact_email = site.local_contact_email
+        for field in _SITE_DETAIL_FIELDS:
+            setattr(link, field, getattr(site, field))
 
 
 class StudyRepository:

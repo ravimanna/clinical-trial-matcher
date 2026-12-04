@@ -66,17 +66,7 @@ def flag_missing_demographics(
     Re-validates, so the assessment's own guardrail caps an LLM ELIGIBLE at POTENTIALLY_ELIGIBLE:
     the missing-data rule is expressed once, in `TrialClinicalAssessment`.
     """
-    new_flags = [
-        flag
-        for flag in _missing_demographic_flags(prefilter)
-        if flag not in assessment.missing_information_flags
-    ]
-    if not new_flags:
-        return assessment
-    return TrialClinicalAssessment.model_validate(
-        assessment.model_dump()
-        | {"missing_information_flags": [*assessment.missing_information_flags, *new_flags]}
-    )
+    return assessment.with_added_flags(_missing_demographic_flags(prefilter))
 
 
 def hold_prefilter_exclusion(

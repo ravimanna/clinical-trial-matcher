@@ -208,6 +208,18 @@ class TrialClinicalAssessment(BaseModel):
                 self.overall_status = EligibilityStatus.POTENTIALLY_ELIGIBLE
         return self
 
+    def with_added_flags(self, flags: list[str]) -> "TrialClinicalAssessment":
+        """A copy with `flags` appended (duplicates skipped), re-validated so the safety
+        guardrail above caps the verdict: an added missing-data flag can never leave an
+        ELIGIBLE standing."""
+        new = [flag for flag in flags if flag not in self.missing_information_flags]
+        if not new:
+            return self
+        return TrialClinicalAssessment.model_validate(
+            self.model_dump()
+            | {"missing_information_flags": [*self.missing_information_flags, *new]}
+        )
+
 
 class TrialCriteriaContext(BaseModel):
     """Internal transfer record: the trial fields the reasoner needs (built from a `Study`)."""
@@ -311,8 +323,8 @@ class TrialMatchUpsertInput(BaseModel):
 class EligibilityEvaluation(BaseModel):
     """Internal record of one evaluation's decision, before anything is persisted.
 
-    Produced by `EligibilityEngine`; the criteria fields match `TrialMatchUpsertInput` and are
-    filled only when the model ran (no model, no evaluated criteria).
+    Produced by `EligibilityService._decide`; the criteria fields match `TrialMatchUpsertInput`
+    and are filled only when the model ran (no model, no evaluated criteria).
     """
 
     model_config = ConfigDict(frozen=True)

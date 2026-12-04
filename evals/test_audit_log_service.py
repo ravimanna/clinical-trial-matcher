@@ -6,9 +6,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.hashing import canonical_json, canonical_sha256
 from app.models import AuditLog
-from app.repositories import AuditLogRepository, compute_payload_sha256, verify_entry
-from app.repositories.audit_log_repository import canonical_json
+from app.repositories import AuditLogRepository, verify_entry
 from app.services import AuditLogService
 from evals.audit_tampering import TAMPERINGS, tamper_with_entry, tamper_with_snapshot
 
@@ -89,7 +89,7 @@ async def _insert_legacy_entry(session: AsyncSession, snapshot: dict[str, str]) 
         {
             "id": entry_id,
             "snapshot": canonical_json(snapshot),
-            "digest": compute_payload_sha256(snapshot),
+            "digest": canonical_sha256(snapshot),
         },
     )
     await session.commit()
@@ -114,7 +114,7 @@ async def test_legacy_entries_still_verify_by_their_snapshot(db_session: AsyncSe
 def test_unknown_digest_version_fails_closed() -> None:
     entry = AuditLog(
         payload_snapshot={"nct_id": "NCT09990001"},
-        payload_sha256=compute_payload_sha256({"nct_id": "NCT09990001"}),
+        payload_sha256=canonical_sha256({"nct_id": "NCT09990001"}),
         digest_version=99,
     )
 

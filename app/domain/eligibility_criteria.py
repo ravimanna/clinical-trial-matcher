@@ -11,7 +11,6 @@ cannot be split reliably (no section headers, or a section without bullets); cal
 back to free text and flag that completeness could not be checked.
 """
 
-import hashlib
 import re
 
 from app.schemas.eligibility import ClauseType, CriterionItem
@@ -92,8 +91,3 @@ def split_eligibility_criteria(raw: str | None) -> list[CriterionItem]:
                 )
             )
     return items
-
-
-def criteria_text_sha256(raw: str) -> str:
-    """Hex SHA-256 of the criteria text exactly as stored, to detect later changes to it."""
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()

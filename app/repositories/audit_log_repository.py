@@ -11,7 +11,6 @@ Each entry carries a SHA-256 digest so later tampering is detectable by re-hashi
   to protect.
 """
 
-import hashlib
 import json
 import uuid
 from collections.abc import Callable
@@ -22,29 +21,13 @@ from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from app.core.clock import utc_now
+from app.core.hashing import canonical_json, canonical_sha256
 from app.models.audit_log import AuditLog
 from app.repositories.pagination import paginate
 
-
-def canonical_json(payload: dict[str, Any]) -> str:
-    """Byte-stable JSON form of `payload`, the exact input to the ledger digest."""
-    # sort_keys + compact separators make the output independent of dict insertion order and
-    # whitespace; default=str renders UUID/datetime/Decimal deterministically, so the same
-    # logical payload always hashes to the same digest.
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def compute_payload_sha256(payload: dict[str, Any]) -> str:
-    """Lowercase 64-char hex SHA-256 of the canonical JSON of `payload`."""
-    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
-
-
 DIGEST_VERSION_SNAPSHOT_ONLY = 1
 DIGEST_VERSION_FULL_ENTRY = 2
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _entry_digest_input(entry: AuditLog) -> dict[str, Any]:
@@ -61,19 +44,19 @@ def _entry_digest_input(entry: AuditLog) -> dict[str, Any]:
     }
 
 
-def expected_digest(entry: AuditLog) -> str | None:
+def _expected_digest(entry: AuditLog) -> str | None:
     """The digest `entry` should carry under its own digest_version; None if the version is
     unknown, so verification fails closed rather than trusting an unrecognized scheme."""
     if entry.digest_version == DIGEST_VERSION_SNAPSHOT_ONLY:
-        return compute_payload_sha256(entry.payload_snapshot)
+        return canonical_sha256(entry.payload_snapshot)
     if entry.digest_version == DIGEST_VERSION_FULL_ENTRY:
-        return compute_payload_sha256(_entry_digest_input(entry))
+        return canonical_sha256(_entry_digest_input(entry))
     return None
 
 
 def verify_entry(entry: AuditLog) -> bool:
     """True when re-hashing the stored entry reproduces its recorded digest."""
-    return expected_digest(entry) == entry.payload_sha256
+    return _expected_digest(entry) == entry.payload_sha256
 
 
 def _exact(
@@ -86,7 +69,7 @@ def _exact(
 class AuditLogRepository:
     """Insert-only persistence for `AuditLog` entries; the caller owns the transaction."""
 
-    def __init__(self, session: AsyncSession, *, clock: Callable[[], datetime] = _utc_now) -> None:
+    def __init__(self, session: AsyncSession, *, clock: Callable[[], datetime] = utc_now) -> None:
         self._session = session
         # Injected so tests can arrange distinct instants without modifying written entries.
         self._clock = clock
@@ -120,7 +103,7 @@ class AuditLogRepository:
             recorded_at_utc=recorded_at,
             digest_version=DIGEST_VERSION_FULL_ENTRY,
         )
-        entry.payload_sha256 = compute_payload_sha256(_entry_digest_input(entry))
+        entry.payload_sha256 = canonical_sha256(_entry_digest_input(entry))
         self._session.add(entry)
         # flush, never commit: the audit row must share the caller's unit of work so it is
         # committed or rolled back atomically with the change it records.

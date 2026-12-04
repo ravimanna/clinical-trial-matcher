@@ -1,18 +1,13 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import DateTime, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.clock import utc_now
 from app.core.database import Base
-
-
-def _utcnow() -> datetime:
-    # Application clock, not server_default=now(): Postgres now() is the transaction start time,
-    # so every patient in one seed batch would otherwise share an identical timestamp.
-    return datetime.now(UTC)
 
 
 class SyntheticPatient(Base):
@@ -36,8 +31,8 @@ class SyntheticPatient(Base):
     latitude: Mapped[float | None] = mapped_column(nullable=True)
     longitude: Mapped[float | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow, nullable=False
+        DateTime(timezone=True), default=utc_now, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow, nullable=False
+        DateTime(timezone=True), default=utc_now, nullable=False
     )

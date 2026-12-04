@@ -15,8 +15,9 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.hashing import canonical_sha256
 from app.models import AuditLog
-from app.repositories import AuditLogRepository, compute_payload_sha256, verify_entry
+from app.repositories import AuditLogRepository, verify_entry
 from evals.helpers import stepping_clock
 
 STUDY_UUID = uuid.UUID("2b0f4c1e-6a3d-4c8e-9f11-0a1b2c3d4e5f")
@@ -83,11 +84,11 @@ def test_repository_exposes_only_append_and_read() -> None:
 def test_digest_is_independent_of_key_order_including_nested_uuid_and_datetime() -> None:
     assert list(_payload()) != list(_same_payload_reordered())  # genuinely different order
 
-    assert compute_payload_sha256(_payload()) == compute_payload_sha256(_same_payload_reordered())
+    assert canonical_sha256(_payload()) == canonical_sha256(_same_payload_reordered())
 
 
 def test_digest_is_lowercase_64_char_hex_of_the_documented_canonical_form() -> None:
-    digest = compute_payload_sha256({"b": 1, "a": "x"})
+    digest = canonical_sha256({"b": 1, "a": "x"})
 
     assert digest == hashlib.sha256(b'{"a":"x","b":1}').hexdigest()
     assert len(digest) == 64
@@ -128,7 +129,7 @@ def _renamed_key() -> dict[str, Any]:
     ],
 )
 def test_any_change_produces_a_distinct_digest(changed: dict[str, Any]) -> None:
-    assert compute_payload_sha256(changed) != compute_payload_sha256(_payload())
+    assert canonical_sha256(changed) != canonical_sha256(_payload())
 
 
 # --- PostgreSQL persistence -------------------------------------------------------------------

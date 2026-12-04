@@ -110,17 +110,6 @@ def _unanswered(
     return [item for item in criteria if item.criterion_id not in answered]
 
 
-def _with_flags(assessment: TrialClinicalAssessment, flags: list[str]) -> TrialClinicalAssessment:
-    """Append flags and re-validate, so the assessment's own guardrail applies the cap."""
-    new = [flag for flag in flags if flag not in assessment.missing_information_flags]
-    if not new:
-        return assessment
-    return TrialClinicalAssessment.model_validate(
-        assessment.model_dump()
-        | {"missing_information_flags": [*assessment.missing_information_flags, *new]}
-    )
-
-
 _COVERAGE_FLAGS = frozenset(CLAUSE_COVERAGE_FLAGS.values())
 
 
@@ -251,7 +240,7 @@ class LLMClinicalReasoner:
         """
         first = await self._request_assessment(trial, patient)
         if not trial.criteria:
-            return _with_flags(first, [CRITERIA_NOT_NUMBERED_FLAG]), _Coverage()
+            return first.with_added_flags([CRITERIA_NOT_NUMBERED_FLAG]), _Coverage()
 
         skipped = _unanswered(trial.criteria, first.clause_evaluations)
         assessment = first
@@ -274,8 +263,8 @@ class LLMClinicalReasoner:
 
         unevaluated = _unanswered(trial.criteria, assessment.clause_evaluations)
         if unevaluated:
-            assessment = _with_flags(
-                assessment, [criteria_not_evaluated_flag([i.criterion_id for i in unevaluated])]
+            assessment = assessment.with_added_flags(
+                [criteria_not_evaluated_flag([i.criterion_id for i in unevaluated])]
             )
         return assessment, _Coverage(
             criteria=len(trial.criteria), retried=len(skipped), unevaluated=len(unevaluated)

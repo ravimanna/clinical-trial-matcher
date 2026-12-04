@@ -1,11 +1,10 @@
 """Idempotent synthetic patient upserts and directory reads (US-2.1)."""
 
-from datetime import UTC, datetime
-
 from sqlalchemy import Integer, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from app.core.clock import utc_now
 from app.models.synthetic_patient import SyntheticPatient
 from app.repositories.pagination import paginate
 from app.schemas.synthetic_patient import SYNTHETIC_PATIENT_ID_PREFIX, SyntheticPatientUpsertInput
@@ -52,7 +51,7 @@ class SyntheticPatientRepository:
             # Bumped on every re-seed, even when the values are unchanged (an ORM `onupdate` would
             # skip that no-op UPDATE): a re-seed is an audited event and moves the patient to the
             # top of the directory. Application clock, so rows in one batch stay distinct.
-            patient.updated_at = datetime.now(UTC)
+            patient.updated_at = utc_now()
         _apply_patient_fields(patient, data)
         await self._session.flush()
         return patient, created

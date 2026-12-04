@@ -9,8 +9,9 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.hashing import facility_canonical_key
 from app.models import Facility
-from app.repositories import FacilityRepository, compute_facility_canonical_key
+from app.repositories import FacilityRepository
 from app.schemas import NormalizedFacilityLocation
 from evals.helpers import count_rows
 
@@ -37,7 +38,7 @@ def test_canonical_key_matches_documented_normalized_form() -> None:
         b"synthetic general hospital|boston|massachusetts|united states"
     ).hexdigest()
 
-    assert compute_facility_canonical_key(*BOSTON_HOSPITAL) == expected
+    assert facility_canonical_key(*BOSTON_HOSPITAL) == expected
     assert len(expected) == 64 and expected == expected.lower()
 
 
@@ -50,14 +51,12 @@ def test_canonical_key_matches_documented_normalized_form() -> None:
     ],
 )
 def test_canonical_key_ignores_case_and_whitespace(variant: tuple[str, str, str, str]) -> None:
-    assert compute_facility_canonical_key(*variant) == compute_facility_canonical_key(
-        *BOSTON_HOSPITAL
-    )
+    assert facility_canonical_key(*variant) == facility_canonical_key(*BOSTON_HOSPITAL)
 
 
 def test_canonical_key_treats_none_as_empty() -> None:
-    assert compute_facility_canonical_key("Site", None, None, None) == (
-        compute_facility_canonical_key("Site", "", "  ", "")
+    assert facility_canonical_key("Site", None, None, None) == (
+        facility_canonical_key("Site", "", "  ", "")
     )
 
 
@@ -72,9 +71,7 @@ def test_canonical_key_treats_none_as_empty() -> None:
 def test_canonical_key_distinguishes_different_sites(
     different: tuple[str, str | None, str, str],
 ) -> None:
-    assert compute_facility_canonical_key(*different) != compute_facility_canonical_key(
-        *BOSTON_HOSPITAL
-    )
+    assert facility_canonical_key(*different) != facility_canonical_key(*BOSTON_HOSPITAL)
 
 
 # --- upsert_many ------------------------------------------------------------------------------
@@ -93,7 +90,7 @@ async def test_upsert_many_collapses_duplicates_and_merges_missing_geo(
         ]
     )
 
-    key = compute_facility_canonical_key(*BOSTON_HOSPITAL)
+    key = facility_canonical_key(*BOSTON_HOSPITAL)
     assert list(facilities) == [key]
     facility = facilities[key]
     assert facility.facility_name == "Synthetic General Hospital"  # first spelling wins
@@ -110,7 +107,7 @@ async def test_upsert_many_reuses_canonical_facility_across_studies(
 
     second = await repository.upsert_many([_location("synthetic GENERAL hospital", "BOSTON")])
 
-    key = compute_facility_canonical_key(*BOSTON_HOSPITAL)
+    key = facility_canonical_key(*BOSTON_HOSPITAL)
     assert second[key].id == first[key].id
     assert await count_rows(db_session, Facility) == 1
 

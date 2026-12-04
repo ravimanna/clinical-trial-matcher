@@ -1,22 +1,17 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import DateTime, Double, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.clock import utc_now
 from app.core.database import Base
 
 if TYPE_CHECKING:
     from app.models.study import Study
     from app.models.synthetic_patient import SyntheticPatient
-
-
-def _utcnow() -> datetime:
-    # Application clock, not server_default=now(): Postgres now() is the transaction start time,
-    # so a re-evaluation would otherwise be indistinguishable from the original in one batch.
-    return datetime.now(UTC)
 
 
 class TrialMatch(Base):
@@ -80,13 +75,13 @@ class TrialMatch(Base):
     evaluated_study_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     force_llm: Mapped[bool] = mapped_column(default=False, nullable=False)
     evaluated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow, nullable=False
+        DateTime(timezone=True), default=utc_now, nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow, nullable=False
+        DateTime(timezone=True), default=utc_now, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow, nullable=False
+        DateTime(timezone=True), default=utc_now, nullable=False
     )
 
     # lazy="raise": every query must name its loads, so an accidental N+1 fails fast.
