@@ -4,14 +4,9 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories import FacilityRepository
-from app.schemas import FacilityRead, NormalizedFacilityLocation
+from app.schemas import FacilityRead
 from app.services import FacilityService
-
-
-def _site(name: str, city: str, state: str) -> NormalizedFacilityLocation:
-    return NormalizedFacilityLocation(
-        facility_name=name, city=city, state=state, country="United States"
-    )
+from evals.helpers import facility_location
 
 
 @pytest.fixture
@@ -19,9 +14,9 @@ async def service(db_session: AsyncSession) -> FacilityService:
     repository = FacilityRepository(db_session)
     await repository.upsert_many(
         [
-            _site("Alpha Medical Center", "Boston", "Massachusetts"),
-            _site("Bravo Hospital", "Austin", "Texas"),
-            _site("Charlie Cancer Center", "Boston", "Massachusetts"),
+            facility_location("Alpha Medical Center", "Boston", "Massachusetts"),
+            facility_location("Bravo Hospital", "Austin", "Texas"),
+            facility_location("Charlie Cancer Center", "Boston", "Massachusetts"),
         ]
     )
     await db_session.commit()

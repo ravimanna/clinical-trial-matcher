@@ -7,14 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories import FacilityRepository
-from app.schemas import NormalizedFacilityLocation
-from evals.helpers import ApiClientFactory, assert_problem
-
-
-def _site(name: str, city: str, state: str) -> NormalizedFacilityLocation:
-    return NormalizedFacilityLocation(
-        facility_name=name, city=city, state=state, country="United States"
-    )
+from evals.helpers import ApiClientFactory, assert_problem, facility_location
 
 
 @pytest.fixture
@@ -23,10 +16,10 @@ async def api(
 ) -> AsyncIterator[httpx.AsyncClient]:
     await FacilityRepository(db_session).upsert_many(
         [
-            _site("Alpha Medical Center", "Boston", "Massachusetts"),
-            _site("Bravo Hospital", "Austin", "Texas"),
-            _site("Charlie Cancer Center", "Boston", "Massachusetts"),
-            _site("Delta Research Institute", "Boston", "Texas"),
+            facility_location("Alpha Medical Center", "Boston", "Massachusetts"),
+            facility_location("Bravo Hospital", "Austin", "Texas"),
+            facility_location("Charlie Cancer Center", "Boston", "Massachusetts"),
+            facility_location("Delta Research Institute", "Boston", "Texas"),
         ]
     )
     # Commit arrange data before the request so the request's unit of work cannot undo it.

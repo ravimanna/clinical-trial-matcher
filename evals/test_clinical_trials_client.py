@@ -15,9 +15,9 @@ from fastapi import FastAPI
 from app.clients import ClinicalTrialsClient, normalize_age_years, normalize_sex
 from app.core.exceptions import ExternalIntegrationError
 from app.core.middleware import REQUEST_ID_HEADER
-from app.main import create_app
 from app.schemas.ingestion import NormalizedFacilityLocation, NormalizedStudy
 from evals.ctgov_fakes import TEST_BASE_URL, ScriptedTransport, SleepSpy, Step
+from evals.helpers import ApiClientFactory, assert_problem
 
 
 def _location(facility: str, **fields: Any) -> dict[str, Any]:
@@ -333,18 +333,19 @@ async def test_malformed_payload_raises_invalid_response(
 
 
 @pytest.fixture
-async def ctgov_outage_client(sleep_spy: SleepSpy) -> AsyncIterator[httpx.AsyncClient]:
+async def ctgov_outage_client(
+    sleep_spy: SleepSpy, app_client: ApiClientFactory
+) -> AsyncIterator[httpx.AsyncClient]:
     upstream = ScriptedTransport(httpx.Response(503), repeat_last=True)
-    app: FastAPI = create_app()
 
-    @app.get("/_test/ctgov")
-    async def fetch_from_ctgov() -> None:
-        async with httpx.AsyncClient(transport=upstream.as_mock()) as http:
-            client = ClinicalTrialsClient(http, base_url=TEST_BASE_URL, sleep_fn=sleep_spy)
-            await client.fetch_studies()
+    def add_ctgov_route(app: FastAPI) -> None:
+        @app.get("/_test/ctgov")
+        async def fetch_from_ctgov() -> None:
+            async with httpx.AsyncClient(transport=upstream.as_mock()) as http:
+                client = ClinicalTrialsClient(http, base_url=TEST_BASE_URL, sleep_fn=sleep_spy)
+                await client.fetch_studies()
 
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with app_client(setup=add_ctgov_route) as client:
         yield client
 
 
@@ -352,12 +353,8 @@ async def test_exhausted_retries_render_as_502_problem_details(
     ctgov_outage_client: httpx.AsyncClient, sleep_spy: SleepSpy
 ) -> None:
     response = await ctgov_outage_client.get("/_test/ctgov", headers={REQUEST_ID_HEADER: "req-ct"})
-    body = response.json()
 
-    assert response.status_code == 502
-    assert response.headers["content-type"] == "application/problem+json"
-    assert body["status"] == 502
-    assert body["error_code"] == "CTGOV_UNAVAILABLE"
+    body = assert_problem(response, 502, "CTGOV_UNAVAILABLE")
     assert body["detail"] == "ClinicalTrials.gov v2 unavailable after 4 attempts (HTTP 503)."
     assert body["request_id"] == "req-ct"
     assert response.headers[REQUEST_ID_HEADER] == "req-ct"

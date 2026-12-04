@@ -9,12 +9,11 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import _get_clinical_trials_client
 from app.core.middleware import REQUEST_ID_HEADER
-from app.models import AuditLog, Study
+from app.models import Study
 from evals.ctgov_fakes import (
     ScriptedTransport,
     SleepSpy,
@@ -23,7 +22,7 @@ from evals.ctgov_fakes import (
     ctgov_study,
     fake_ctgov_client,
 )
-from evals.helpers import ApiClientFactory, assert_problem, count_rows
+from evals.helpers import ApiClientFactory, assert_problem, audit_actors, count_rows
 
 
 def _sample_page() -> httpx.Response:
@@ -84,8 +83,7 @@ async def test_ingest_returns_summary_and_audits_as_default_actor(
         "updated": 0,
         "nct_ids": ["NCT09990001", "NCT09990002"],
     }
-    actors = (await db_session.execute(select(AuditLog.actor_id, AuditLog.actor_role))).all()
-    assert set(actors) == {("system", "INGESTION_SERVICE")}
+    assert set(await audit_actors(db_session)) == {("system", "INGESTION_SERVICE")}
 
 
 async def test_ingest_records_actor_headers_in_audit_log(
@@ -98,8 +96,7 @@ async def test_ingest_records_actor_headers_in_audit_log(
     )
 
     assert response.status_code == 200
-    actors = (await db_session.execute(select(AuditLog.actor_id, AuditLog.actor_role))).all()
-    assert actors == [("coordinator-7", "CLINICAL_COORDINATOR")] * 2
+    assert await audit_actors(db_session) == [("coordinator-7", "CLINICAL_COORDINATOR")] * 2
 
 
 async def test_ingest_forwards_body_filters_to_ctgov(

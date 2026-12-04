@@ -1,5 +1,8 @@
 """Idempotent synthetic patient upserts and directory reads (US-2.1)."""
 
+from collections.abc import Callable
+from datetime import datetime
+
 from sqlalchemy import Integer, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -36,8 +39,10 @@ def _apply_patient_fields(patient: SyntheticPatient, data: SyntheticPatientUpser
 class SyntheticPatientRepository:
     """Persistence for `SyntheticPatient` profiles; the caller owns the transaction."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, clock: Callable[[], datetime] = utc_now) -> None:
         self._session = session
+        # Injected so tests can order timestamps deterministically instead of sleeping.
+        self._clock = clock
 
     async def upsert_patient(
         self, data: SyntheticPatientUpsertInput
@@ -51,7 +56,7 @@ class SyntheticPatientRepository:
             # Bumped on every re-seed, even when the values are unchanged (an ORM `onupdate` would
             # skip that no-op UPDATE): a re-seed is an audited event and moves the patient to the
             # top of the directory. Application clock, so rows in one batch stay distinct.
-            patient.updated_at = utc_now()
+            patient.updated_at = self._clock()
         _apply_patient_fields(patient, data)
         await self._session.flush()
         return patient, created

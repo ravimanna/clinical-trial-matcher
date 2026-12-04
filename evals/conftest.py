@@ -13,19 +13,25 @@ Fixtures:
                                    `commit()` only releases a SAVEPOINT, so nothing persists
     db_session_override   function drop-in replacement for `get_db_session` in
                                    `app.dependency_overrides`, sharing `db_session`
-    api_client            function factory: `async with api_client(overrides) as client:` gives
-                                   an ASGI client for a fresh app wired to `db_session`
+    app_client            function factory: `async with app_client(overrides, setup=...) as c:`
+                                   gives an ASGI client for a fresh app with no database; `setup`
+                                   registers test-only routes before the first request
+    api_client            function the same factory, with the app also wired to `db_session`
+    restore_logging       autouse  `create_app()` reconfigures the root logger; put it back after
+                                   every test so log capture never depends on test order
 """
 
 import asyncio
+import logging
 import os
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import NullPool, make_url, text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
@@ -147,23 +153,23 @@ def db_session_override(
 
 
 @pytest.fixture
-def api_client(
-    db_session_override: Callable[[], AsyncIterator[AsyncSession]],
-) -> ApiClientFactory:
-    """Build an in-process HTTP client for a fresh app sharing the per-test `db_session`.
+def app_client() -> ApiClientFactory:
+    """Build an in-process HTTP client for a fresh app, without touching the database.
 
-    Pass extra `{dependency: replacement}` overrides (e.g. an external-API client factory).
-    Arrange data must be committed before the first request.
+    `overrides` are `{dependency: replacement}` pairs; `setup(app)` runs before the first request
+    (e.g. to register `/_test/*` routes). The one place an ASGI client is wired up.
     """
-    from app.core.database import get_db_session  # after env pinning, like the imports above
-    from app.main import create_app
+    from app.main import create_app  # after env pinning, like the imports above
 
     @asynccontextmanager
     async def _client(
         overrides: Mapping[Callable[..., Any], Callable[..., Any]] | None = None,
+        *,
+        setup: Callable[[FastAPI], None] | None = None,
     ) -> AsyncIterator[httpx.AsyncClient]:
         app = create_app()
-        app.dependency_overrides[get_db_session] = db_session_override
+        if setup is not None:
+            setup(app)
         app.dependency_overrides.update(overrides or {})
         # raise_app_exceptions=False: assert on the 500 ProblemDetails instead of re-raising.
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
@@ -171,3 +177,39 @@ def api_client(
             yield client
 
     return _client
+
+
+@pytest.fixture
+def api_client(
+    app_client: ApiClientFactory,
+    db_session_override: Callable[[], AsyncIterator[AsyncSession]],
+) -> ApiClientFactory:
+    """`app_client` for a fresh app sharing the per-test `db_session`.
+
+    Arrange data must be committed before the first request.
+    """
+    from app.core.database import get_db_session  # after env pinning, like the imports above
+
+    def _client(
+        overrides: Mapping[Callable[..., Any], Callable[..., Any]] | None = None,
+        *,
+        setup: Callable[[FastAPI], None] | None = None,
+    ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+        return app_client({get_db_session: db_session_override, **(overrides or {})}, setup=setup)
+
+    return _client
+
+
+@pytest.fixture(autouse=True)
+def restore_logging() -> Iterator[None]:
+    """configure_logging() rewires the root logger; put it back so later tests are unaffected."""
+    from app.core.logging import THIRD_PARTY_LOG_LEVEL_FLOORS
+
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    saved_floors = {name: logging.getLogger(name).level for name in THIRD_PARTY_LOG_LEVEL_FLOORS}
+    yield
+    root.handlers[:] = saved_handlers
+    root.setLevel(saved_level)
+    for name, level in saved_floors.items():
+        logging.getLogger(name).setLevel(level)

@@ -1,6 +1,8 @@
 """Idempotent persistence of the latest evaluation per (patient, study) pair (US-2.4)."""
 
 import uuid
+from collections.abc import Callable
+from datetime import datetime
 
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,8 +79,10 @@ def _apply_match_fields(match: TrialMatch, data: TrialMatchUpsertInput) -> None:
 class TrialMatchRepository:
     """Persistence for `TrialMatch` rows; the caller owns the transaction."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, clock: Callable[[], datetime] = utc_now) -> None:
         self._session = session
+        # Injected so tests can order timestamps deterministically instead of sleeping.
+        self._clock = clock
 
     async def upsert_match(self, data: TrialMatchUpsertInput) -> tuple[TrialMatch, bool]:
         """Insert or overwrite the pair's row; returns it with patient and study keys loaded."""
@@ -92,7 +96,7 @@ class TrialMatchRepository:
         else:
             # Bumped on every re-evaluation, even with an identical verdict: each one is an
             # audited event and moves the pair to the top of the match list.
-            match.updated_at = utc_now()
+            match.updated_at = self._clock()
         _apply_match_fields(match, data)
         await self._session.flush()
         if created:

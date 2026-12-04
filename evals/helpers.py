@@ -12,8 +12,12 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.schemas.ingestion import NormalizedStudy
-from app.schemas.synthetic_patient import SyntheticPatientSeedRequest, SyntheticPatientUpsertInput
+from app.schemas.ingestion import NormalizedFacilityLocation, NormalizedStudy
+from app.schemas.synthetic_patient import (
+    SyntheticPatientSeedItem,
+    SyntheticPatientSeedRequest,
+    SyntheticPatientUpsertInput,
+)
 
 # Signature of the `api_client` fixture in conftest.py.
 ApiClientFactory = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
@@ -60,6 +64,35 @@ def assert_problem(response: httpx.Response, status: int, error_code: str) -> di
 def load_core_scenarios() -> SyntheticPatientSeedRequest:
     """The 10 pinned reference patients, parsed fresh on every call."""
     return SyntheticPatientSeedRequest.model_validate_json(CORE_SCENARIOS_FIXTURE.read_bytes())
+
+
+def core_patient(patient_id: str) -> SyntheticPatientSeedItem:
+    """One pinned reference patient by ID (e.g. SYNTH-PT-001: 54, female, HER2+)."""
+    [item] = [p for p in load_core_scenarios().patients if p.patient_id == patient_id]
+    return item
+
+
+def facility_location(
+    name: str,
+    city: str | None = "Boston",
+    state: str | None = "Massachusetts",
+    country: str | None = "United States",
+    **fields: Any,
+) -> NormalizedFacilityLocation:
+    """A normalized registry site; extra `fields` set geo or site details."""
+    return NormalizedFacilityLocation(
+        facility_name=name, city=city, state=state, country=country, **fields
+    )
+
+
+async def audit_actors(session: AsyncSession) -> list[tuple[str, str]]:
+    """(actor_id, actor_role) of every audit entry, in the order they were written."""
+    from app.models import AuditLog  # deferred: see seed_eligibility_fixtures
+
+    rows = await session.execute(
+        select(AuditLog.actor_id, AuditLog.actor_role).order_by(AuditLog.sequence)
+    )
+    return [(row.actor_id, row.actor_role) for row in rows]
 
 
 # --- Eligibility arrangement (US-2.4) ---------------------------------------------------------

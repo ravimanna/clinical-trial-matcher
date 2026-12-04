@@ -1,7 +1,7 @@
 """TrialMatchRepository (US-2.4) against real Postgres, inside the per-test transaction."""
 
-import asyncio
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -42,10 +42,16 @@ def _input(patient: SyntheticPatient, study: Study, **overrides: Any) -> TrialMa
 
 
 async def _upsert(
-    session: AsyncSession, patient_id: str, nct_id: str, **overrides: Any
+    session: AsyncSession,
+    patient_id: str,
+    nct_id: str,
+    *,
+    clock: Callable[[], datetime] | None = None,
+    **overrides: Any,
 ) -> tuple[TrialMatch, bool]:
     patient, study = await _parents(session, patient_id, nct_id)
-    return await TrialMatchRepository(session).upsert_match(_input(patient, study, **overrides))
+    repository = TrialMatchRepository(session, **({"clock": clock} if clock else {}))
+    return await repository.upsert_match(_input(patient, study, **overrides))
 
 
 # --- upsert_match -----------------------------------------------------------------------------
@@ -70,19 +76,20 @@ async def test_reevaluation_overwrites_the_same_row_and_bumps_updated_at(
     first, _ = await _upsert(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
     first_id, first_updated_at = first.id, first.updated_at
     await db_session.commit()
-    await asyncio.sleep(0.001)  # distinct application-clock timestamps
+    reevaluated_at = first_updated_at + timedelta(minutes=1)
 
     second, created = await _upsert(
         db_session,
         "SYNTH-PT-001",
         FEMALE_STUDY_NCT_ID,
+        clock=lambda: reevaluated_at,
         overall_status="POTENTIALLY_ELIGIBLE",
         missing_information_flags=["LVEF / Echocardiogram"],
     )
 
     assert created is False
     assert second.id == first_id
-    assert second.updated_at > first_updated_at
+    assert second.updated_at == reevaluated_at > first_updated_at
     assert second.overall_status == "POTENTIALLY_ELIGIBLE"
     assert second.missing_information_flags == ["LVEF / Echocardiogram"]
     assert await count_rows(db_session, TrialMatch) == 1

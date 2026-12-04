@@ -18,7 +18,7 @@ from app.schemas import (
     PreFilterResult,
     StudyEvaluationRecord,
 )
-from evals.helpers import load_core_scenarios
+from evals.helpers import core_patient
 
 Reason = PreFilterExclusionReason
 Missing = MissingDemographic
@@ -38,7 +38,7 @@ def _study(**overrides: Any) -> StudyEvaluationRecord:
 
 
 def _core_patient(patient_id: str, **overrides: Any) -> PatientClinicalContext:
-    [item] = [p for p in load_core_scenarios().patients if p.patient_id == patient_id]
+    item = core_patient(patient_id)
     return PatientClinicalContext.model_validate(item.model_dump(mode="json") | overrides)
 
 

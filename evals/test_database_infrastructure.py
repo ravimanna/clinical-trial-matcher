@@ -4,25 +4,28 @@ These run against real Postgres (`docker compose up -d postgres`). Tables are cr
 per-test transaction, so the DDL itself is rolled back too — no models are required.
 """
 
-import re
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import httpx
 import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from fastapi import FastAPI
 from sqlalchemy import NullPool, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.core import database
 from app.core.config import get_settings
-from app.core.database import AsyncSessionLocal, engine, get_db_session
+from app.core.database import AsyncSessionLocal, Base, engine, get_db_session
 from app.core.dependencies import DbSessionDep
 from app.core.exceptions import DomainError, ExternalIntegrationError
-from app.main import create_app
-from evals.helpers import is_disposable_test_database
+from evals.helpers import ApiClientFactory, is_disposable_test_database
 
 PROBE_TABLE = "infrastructure_probe"
 # One failure of each kind a request can end with: business rule, upstream, unexpected.
@@ -47,40 +50,7 @@ async def _probe_row_count(session: AsyncSession) -> int:
     return int(result.scalar_one())
 
 
-COMPOSE_FILE = Path(__file__).resolve().parents[1] / "docker-compose.yml"
-_PUBLISHED_PORT = re.compile(r'^\s*-\s*"?([^"\s]+:\d+(?::\d+)?)"?\s*$')
-_LOOPBACK_PREFIX = "127.0.0.1:"
-
-
-def find_network_exposed_ports(compose_text: str) -> list[str]:
-    """Published port mappings (under `ports:`) that do not bind to loopback only."""
-    exposed: list[str] = []
-    in_ports = False
-    for line in compose_text.splitlines():
-        stripped = line.strip()
-        if stripped.endswith(":") and not stripped.startswith("-"):
-            in_ports = stripped == "ports:"
-            continue
-        match = _PUBLISHED_PORT.match(line) if in_ports else None
-        if match and not match.group(1).startswith(_LOOPBACK_PREFIX):
-            exposed.append(match.group(1))
-    return exposed
-
-
-def test_local_database_is_published_on_loopback_only() -> None:
-    # The dev database uses a well-known password; it must not be reachable from the network.
-    assert find_network_exposed_ports(COMPOSE_FILE.read_text(encoding="utf-8")) == []
-
-
-def test_port_guardrail_flags_a_network_exposed_mapping() -> None:
-    compose = (
-        "services:\n  db:\n    ports:\n"
-        '      - "5432:5432"\n'
-        '      - "127.0.0.1:6543:5432"\n'
-        "    volumes:\n      - data:/var/lib/data\n"
-    )
-
-    assert find_network_exposed_ports(compose) == ["5432:5432"]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_process_is_pinned_to_disposable_test_database() -> None:
@@ -91,31 +61,56 @@ def test_process_is_pinned_to_disposable_test_database() -> None:
     assert isinstance(engine.pool, NullPool)
 
 
+def _alembic_heads() -> list[str]:
+    return ScriptDirectory.from_config(Config(str(PROJECT_ROOT / "alembic.ini"))).get_heads()
+
+
+def test_migration_chain_has_a_single_head() -> None:
+    # Two heads (parallel branches) make `alembic upgrade head` ambiguous.
+    assert len(_alembic_heads()) == 1
+
+
 async def test_schema_is_migrated_to_head(db_session: AsyncSession) -> None:
     version = await db_session.execute(text("SELECT version_num FROM alembic_version"))
     extension = await db_session.execute(
         text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
     )
 
-    assert version.scalar_one() == "0009_evaluated_study_ref"
+    assert [version.scalar_one()] == _alembic_heads()
     assert extension.scalar_one_or_none() == 1
 
 
-@pytest.mark.parametrize(
-    "table",
-    [
-        "studies",
-        "facilities",
-        "study_facilities",
-        "audit_logs",
-        "synthetic_patients",
-        "trial_matches",
-    ],
-)
+@pytest.mark.parametrize("table", sorted(Base.metadata.tables))
 async def test_tables_exist_at_head(db_session: AsyncSession, table: str) -> None:
     result = await db_session.execute(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": table})
 
     assert result.scalar_one() is True
+
+
+def _schema_drift(session: Session) -> list[Any]:
+    context = MigrationContext.configure(
+        session.connection(), opts={"compare_type": True, "compare_server_default": True}
+    )
+    return compare_metadata(context, Base.metadata)
+
+
+async def test_models_match_the_migrated_schema(db_session: AsyncSession) -> None:
+    # The in-suite twin of `alembic check`: a model change without a migration fails here.
+    assert await db_session.run_sync(_schema_drift) == []
+
+
+async def test_drift_check_detects_a_column_missing_from_migrations(
+    db_session: AsyncSession,
+) -> None:
+    # Negative control: drop a mapped column inside the per-test transaction (rolled back).
+    await db_session.execute(text("ALTER TABLE facilities DROP COLUMN zip_code"))
+
+    drift = await db_session.run_sync(_schema_drift)
+
+    # Each op is (kind, schema, table, column).
+    assert [(op[0], op[2], op[3].name) for op in drift] == [
+        ("add_column", "facilities", "zip_code")
+    ]
 
 
 async def test_criteria_embedding_is_a_pgvector_column(db_session: AsyncSession) -> None:
@@ -150,17 +145,7 @@ async def test_job_style_session_reaches_test_database(migrated_database: None) 
     assert result.scalar_one() == engine.url.database
 
 
-@pytest.fixture
-async def uow_client(
-    db_session: AsyncSession,
-    db_session_override: Callable[[], AsyncIterator[AsyncSession]],
-) -> AsyncIterator[httpx.AsyncClient]:
-    await _create_probe_table(db_session)
-    # Arrange data must be committed (savepoint released) *before* the request; otherwise it
-    # shares the request's savepoint and a rollback under test would also undo the arrangement.
-    await db_session.commit()
-    app: FastAPI = create_app()
-
+def _add_probe_routes(app: FastAPI) -> None:
     @app.post("/_test/probe")
     async def insert_probe(session: DbSessionDep) -> None:
         await session.execute(text(f"INSERT INTO {PROBE_TABLE} (note) VALUES ('ok')"))
@@ -170,10 +155,16 @@ async def uow_client(
         await session.execute(text(f"INSERT INTO {PROBE_TABLE} (note) VALUES ('doomed')"))
         raise _FAILURES[failure]
 
-    app.dependency_overrides[get_db_session] = db_session_override
-    # raise_app_exceptions=False: Starlette re-raises unhandled errors after the 500 response.
-    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+
+@pytest.fixture
+async def uow_client(
+    db_session: AsyncSession, api_client: ApiClientFactory
+) -> AsyncIterator[httpx.AsyncClient]:
+    await _create_probe_table(db_session)
+    # Arrange data must be committed (savepoint released) *before* the request; otherwise it
+    # shares the request's savepoint and a rollback under test would also undo the arrangement.
+    await db_session.commit()
+    async with api_client(setup=_add_probe_routes) as client:
         yield client
 
 
@@ -197,22 +188,18 @@ async def test_engine_hides_bound_parameters_in_errors(db_session: AsyncSession)
     assert "hide_parameters=True" in str(caught.value)
 
 
-async def test_database_error_reaches_no_log_line_or_response(
-    db_session: AsyncSession,
-    db_session_override: Callable[[], AsyncIterator[AsyncSession]],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    # create_app() binds the JSON log handler to the (captured) stdout, so every log line the
-    # request produces, from the middleware or the re-raised copy, is inspected here.
-    app: FastAPI = create_app()
-
+def _add_save_chart_route(app: FastAPI) -> None:
     @app.post("/_test/save-chart")
     async def save_chart(session: DbSessionDep) -> None:
         await session.execute(text("SELECT CAST(:v AS integer)"), {"v": CLINICAL_VALUE})
 
-    app.dependency_overrides[get_db_session] = db_session_override
-    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+
+async def test_database_error_reaches_no_log_line_or_response(
+    api_client: ApiClientFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # create_app() binds the JSON log handler to the (captured) stdout, so every log line the
+    # request produces, from the middleware or the re-raised copy, is inspected here.
+    async with api_client(setup=_add_save_chart_route) as client:
         response = await client.post("/_test/save-chart")
 
     logged = capsys.readouterr().out

@@ -14,20 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Facility, Study, StudyFacility
 from app.repositories import FacilityRepository, StudyRepository
-from app.schemas import NormalizedFacilityLocation, NormalizedStudy
-from evals.helpers import count_rows
+from app.schemas import NormalizedStudy
+from evals.helpers import count_rows, facility_location
 
 NCT_ID = "NCT09990001"
 
 
-def _site(name: str, city: str = "Boston", **fields: Any) -> NormalizedFacilityLocation:
-    return NormalizedFacilityLocation(
-        facility_name=name, city=city, state="Massachusetts", country="United States", **fields
-    )
-
-
-SITE_A = _site("Synthetic General Hospital", recruitment_status="RECRUITING")
-SITE_B = _site("Synthetic Cancer Center", "Cambridge", recruitment_status="NOT_YET_RECRUITING")
+SITE_A = facility_location("Synthetic General Hospital", recruitment_status="RECRUITING")
+SITE_B = facility_location(
+    "Synthetic Cancer Center", "Cambridge", recruitment_status="NOT_YET_RECRUITING"
+)
 
 
 def _study(nct_id: str = NCT_ID, **overrides: Any) -> NormalizedStudy:
@@ -115,8 +111,8 @@ async def test_duplicate_hospital_in_one_study_becomes_one_merged_link(
     db_session: AsyncSession,
 ) -> None:
     duplicate_listings = [
-        _site("Synthetic General Hospital", recruitment_status="RECRUITING"),
-        _site(
+        facility_location("Synthetic General Hospital", recruitment_status="RECRUITING"),
+        facility_location(
             "  SYNTHETIC general hospital",
             "BOSTON",
             local_contact_name="Alex Example",

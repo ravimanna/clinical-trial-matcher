@@ -37,7 +37,14 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ASYNC"]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"httpx.ASGITransport".msg = "Use the `app_client` / `api_client` fixtures from evals/conftest.py."
+
+[tool.ruff.lint.per-file-ignores]
+# The one place an in-process ASGI client is wired up.
+"evals/conftest.py" = ["TID251"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
@@ -58,3 +65,6 @@ asyncio_default_fixture_loop_scope = "function"
 # Live tests call real external APIs; they never run by default. Opt in with `pytest -m live`.
 addopts = "-m 'not live' --strict-markers"
 markers = ["live: calls a real external API (needs credentials); opt in with `pytest -m live`"]
+# Records are only built when their level is enabled: DEBUG makes every `extra={...}` payload
+# exist (and fail on a reserved key) in every test, whatever ran before it.
+log_level = "DEBUG"

@@ -1,7 +1,8 @@
 """Idempotent study upserts, study↔facility link sync (US-1.2/1.3), and catalog reads (US-1.4)."""
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,7 +40,7 @@ def _merge_site_details(
     return merged
 
 
-def _apply_study_fields(study: Study, normalized: NormalizedStudy) -> None:
+def _apply_study_fields(study: Study, normalized: NormalizedStudy, synced_at: datetime) -> None:
     study.brief_title = normalized.brief_title
     study.official_title = normalized.official_title
     study.overall_status = normalized.overall_status
@@ -53,7 +54,7 @@ def _apply_study_fields(study: Study, normalized: NormalizedStudy) -> None:
     study.healthy_volunteers = normalized.healthy_volunteers
     # Python clock, not the server default: Postgres now() is the transaction start time, so
     # every study in one ingestion batch would otherwise share an identical timestamp.
-    study.last_synced_at = utc_now()
+    study.last_synced_at = synced_at
 
 
 def _sync_study_facilities(
@@ -83,8 +84,10 @@ def _sync_study_facilities(
 class StudyRepository:
     """Persistence for `Study` aggregates (the study plus its facility links)."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, clock: Callable[[], datetime] = utc_now) -> None:
         self._session = session
+        # Injected so tests can order timestamps deterministically instead of sleeping.
+        self._clock = clock
 
     async def upsert_study(
         self, normalized: NormalizedStudy, facilities_by_key: Mapping[str, Facility]
@@ -104,7 +107,7 @@ class StudyRepository:
             study = Study(nct_id=normalized.nct_id, study_facilities=[])
             self._session.add(study)
 
-        _apply_study_fields(study, normalized)
+        _apply_study_fields(study, normalized, self._clock())
         desired = {
             facilities_by_key[key].id: (facilities_by_key[key], site) for key, site in sites.items()
         }

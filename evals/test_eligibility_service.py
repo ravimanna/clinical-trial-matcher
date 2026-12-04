@@ -3,10 +3,10 @@
 Each test runs in the conftest per-test transaction; `commit()` only releases a savepoint.
 """
 
-import asyncio
 import json
 import logging
 import uuid
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -56,6 +56,7 @@ from evals.ctgov_fakes import (
 from evals.helpers import (
     FEMALE_STUDY_NCT_ID,
     SYNTHETIC_CRITERIA,
+    core_patient,
     count_rows,
     eligibility_study,
     load_core_scenarios,
@@ -168,11 +169,20 @@ async def test_force_llm_runs_reasoning_but_holds_the_prefilter_exclusion(
 # --- Missing data: never a false negative, never a false positive -----------------------------
 
 
-async def _seed_patient(session: AsyncSession, patient_id: str, **overrides: Any) -> None:
+async def _seed_patient(
+    session: AsyncSession,
+    patient_id: str,
+    *,
+    repository: SyntheticPatientRepository | None = None,
+    **overrides: Any,
+) -> None:
     """A variant of core patient SYNTH-PT-001 (54, female, HER2+), committed as arrangement."""
-    [base] = [p for p in load_core_scenarios().patients if p.patient_id == "SYNTH-PT-001"]
-    fields = base.model_dump(mode="json") | {"patient_id": patient_id} | overrides
-    await SyntheticPatientRepository(session).upsert_patient(
+    fields = (
+        core_patient("SYNTH-PT-001").model_dump(mode="json")
+        | {"patient_id": patient_id}
+        | overrides
+    )
+    await (repository or SyntheticPatientRepository(session)).upsert_patient(
         SyntheticPatientUpsertInput.model_validate(fields)
     )
     await session.commit()
@@ -287,14 +297,20 @@ async def test_match_turns_stale_when_its_inputs_change_after_evaluation(
     await seed_eligibility_fixtures(db_session)
     transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
     service = _service(db_session, fake_reasoner(transport))
-    await service.evaluate_pair(_request("SYNTH-PT-001"), COORDINATOR)
+    evaluated = await service.evaluate_pair(_request("SYNTH-PT-001"), COORDINATOR)
     await db_session.commit()
-    await asyncio.sleep(0.001)  # distinct application-clock timestamps
+
+    def later() -> datetime:
+        return evaluated.evaluated_at + timedelta(minutes=1)
 
     if changed == "patient":
-        await _seed_patient(db_session, "SYNTH-PT-001")
+        await _seed_patient(
+            db_session,
+            "SYNTH-PT-001",
+            repository=SyntheticPatientRepository(db_session, clock=later),
+        )
     else:
-        await StudyRepository(db_session).upsert_study(
+        await StudyRepository(db_session, clock=later).upsert_study(
             eligibility_study(FEMALE_STUDY_NCT_ID), facilities_by_key={}
         )
     page = await service.list_matches(patient_id="SYNTH-PT-001")
