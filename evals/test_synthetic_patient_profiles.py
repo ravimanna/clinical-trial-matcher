@@ -1,11 +1,11 @@
-"""Synthetic profile builder `app/services/synthetic_patient_profiles` (US-2.1). No database."""
+"""Synthetic profile builder `app/domain/synthetic_patient_profiles` (US-2.1). No database."""
 
 from typing import Any, get_args
 
 import pytest
 
+from app.domain.synthetic_patient_profiles import MIXED, SCENARIOS, build_profiles
 from app.schemas.synthetic_patient import ScenarioName
-from app.services.synthetic_patient_profiles import MIXED, SCENARIOS, build_profiles
 
 
 def _batch(**overrides: Any) -> list[dict[str, Any]]:

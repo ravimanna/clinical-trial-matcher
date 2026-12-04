@@ -17,7 +17,7 @@ SYNTHETIC_PATIENT_ID_PREFIX = "SYNTH-PT-"
 SYNTHETIC_PATIENT_ID_PATTERN = rf"^{SYNTHETIC_PATIENT_ID_PREFIX}[A-Za-z0-9_-]+$"
 MAX_SEED_BATCH_SIZE = 100
 
-# Kept in step with app/services/synthetic_patient_profiles SCENARIOS (asserted by a test);
+# Kept in step with app/domain/synthetic_patient_profiles SCENARIOS (asserted by a test);
 # declared here because schemas may not import services.
 ScenarioName = Literal["nsclc", "breast", "prostate", "colorectal", "ovarian", "aml", "mixed"]
 

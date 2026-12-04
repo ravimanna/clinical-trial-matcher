@@ -4,6 +4,7 @@ import logging
 import time
 
 from app.clients.clinical_trials import ClinicalTrialsClient
+from app.core.audit_events import AUDIT_ACTION_STUDY_INGESTED, AUDIT_ENTITY_STUDY
 from app.core.exceptions import ResourceNotFoundError
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.facility_repository import FacilityRepository
@@ -18,8 +19,6 @@ from app.schemas.study import (
 
 logger = logging.getLogger(__name__)
 
-AUDIT_ENTITY_STUDY = "Study"
-AUDIT_ACTION_STUDY_INGESTED = "STUDY_INGESTED"
 INGESTION_REASON = "ClinicalTrials.gov v2 protocol ingestion"
 
 

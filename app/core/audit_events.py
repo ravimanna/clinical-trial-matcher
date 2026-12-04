@@ -1,0 +1,15 @@
+"""Audit-ledger entity types and actions, shared by every service that writes or references them.
+
+Kept in one place because a match references the `STUDY_INGESTED` / `PATIENT_SEEDED` entries of
+its inputs: the writer and the reader must agree on the names, and neither service should import
+the other to learn them.
+"""
+
+AUDIT_ENTITY_STUDY = "Study"
+AUDIT_ACTION_STUDY_INGESTED = "STUDY_INGESTED"
+
+AUDIT_ENTITY_SYNTHETIC_PATIENT = "synthetic_patient"
+AUDIT_ACTION_PATIENT_SEEDED = "PATIENT_SEEDED"
+
+AUDIT_ENTITY_TRIAL_MATCH = "trial_match"
+AUDIT_ACTION_MATCH_EVALUATED = "MATCH_EVALUATED"

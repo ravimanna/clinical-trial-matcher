@@ -16,6 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients import LLMClinicalReasoner
 from app.core.exceptions import ExternalIntegrationError, ResourceNotFoundError
 from app.core.logging import StructuredJsonFormatter
+from app.domain.eligibility_criteria import criteria_text_sha256
+from app.domain.eligibility_verdict import (
+    CRITERIA_UNAVAILABLE_REASON,
+    MISSING_DEMOGRAPHICS_REASON,
+)
 from app.models import AuditLog, TrialMatch
 from app.repositories import (
     AuditLogRepository,
@@ -32,23 +37,15 @@ from app.schemas import (
     MissingDemographic,
     PatientClinicalContext,
     PreFilterExclusionReason,
-    PreFilterResult,
     ReviewStatus,
     StudyEvaluationRecord,
     StudyIngestRequest,
     SyntheticPatientUpsertInput,
-    TrialClinicalAssessment,
     TrialMatchRead,
 )
 from app.schemas.eligibility import CRITERIA_UNAVAILABLE_FLAG
 from app.services import EligibilityService, StudyService, SyntheticPatientService
-from app.services.eligibility_criteria import criteria_text_sha256
-from app.services.eligibility_service import (
-    CRITERIA_UNAVAILABLE_REASON,
-    MISSING_DEMOGRAPHICS_REASON,
-    hold_prefilter_exclusion,
-    record_sha256,
-)
+from app.services.eligibility_service import record_sha256
 from evals.audit_tampering import tamper_with_snapshot
 from evals.ctgov_fakes import (
     ScriptedTransport,
@@ -461,34 +458,6 @@ async def test_llm_evaluation_without_openai_configuration_is_unavailable(
 
     assert caught.value.error_code == "OPENAI_UNAVAILABLE"
     assert "not configured" in caught.value.message
-
-
-# --- hold_prefilter_exclusion (pure) ----------------------------------------------------------
-
-
-def _llm_eligible() -> TrialClinicalAssessment:
-    return TrialClinicalAssessment.model_validate(ELIGIBLE_PAYLOAD)
-
-
-def test_passed_prefilter_leaves_the_llm_verdict_untouched() -> None:
-    prefilter = PreFilterResult(passed=True, patient_id="SYNTH-PT-001", nct_id="NCT09990001")
-
-    assert hold_prefilter_exclusion(_llm_eligible(), prefilter) == _llm_eligible()
-
-
-def test_failed_prefilter_holds_ineligible_and_keeps_clause_analysis() -> None:
-    prefilter = PreFilterResult(
-        passed=False,
-        exclusion_reasons=[PreFilterExclusionReason.SEX_MISMATCH],
-        patient_id="SYNTH-PT-006",
-        nct_id="NCT09990001",
-    )
-
-    held = hold_prefilter_exclusion(_llm_eligible(), prefilter)
-
-    assert held.overall_status is EligibilityStatus.INELIGIBLE
-    assert held.clause_evaluations == _llm_eligible().clause_evaluations
-    assert "SEX_MISMATCH" in held.summary_rationale
 
 
 # --- Evaluated criteria are frozen with the match ---------------------------------------------

@@ -12,12 +12,7 @@ incomplete and disqualifying charts, not just clean ones.
 import random
 from typing import Any
 
-from app.schemas.synthetic_patient import (
-    SYNTHETIC_PATIENT_ID_PREFIX,
-    ScenarioName,
-    SyntheticPatientSeedRequest,
-)
-from app.services.synthetic_patient_profiles.catalog import (
+from app.domain.synthetic_patient_profiles.catalog import (
     COMORBIDITIES,
     CORE_LABS,
     CYTOPENIC_BOUNDS,
@@ -27,7 +22,12 @@ from app.services.synthetic_patient_profiles.catalog import (
     MIXED,
     SCENARIOS,
 )
-from app.services.synthetic_patient_profiles.scenario import Scenario
+from app.domain.synthetic_patient_profiles.scenario import Scenario
+from app.schemas.synthetic_patient import (
+    SYNTHETIC_PATIENT_ID_PREFIX,
+    ScenarioName,
+    SyntheticPatientSeedRequest,
+)
 
 
 def _measure(rng: random.Random, low: float, high: float) -> float:

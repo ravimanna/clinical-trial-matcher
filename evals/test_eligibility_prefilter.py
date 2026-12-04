@@ -8,11 +8,16 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import inspect as sa_inspect
 
-from app.models import Study, SyntheticPatient
-from app.schemas import MissingDemographic, PreFilterExclusionReason, PreFilterResult
-from app.services.eligibility_prefilter import evaluate_prefilter
+from app.core.database import Base
+from app.domain.eligibility_prefilter import evaluate_prefilter
+from app.schemas import (
+    MissingDemographic,
+    PatientClinicalContext,
+    PreFilterExclusionReason,
+    PreFilterResult,
+    StudyEvaluationRecord,
+)
 from evals.helpers import load_core_scenarios
 
 Reason = PreFilterExclusionReason
@@ -20,7 +25,7 @@ Missing = MissingDemographic
 NCT_ID = "NCT09990001"
 
 
-def _study(**overrides: Any) -> Study:
+def _study(**overrides: Any) -> StudyEvaluationRecord:
     fields: dict[str, Any] = {
         "nct_id": NCT_ID,
         "brief_title": "Synthetic Study of Drug X",
@@ -29,21 +34,21 @@ def _study(**overrides: Any) -> Study:
         "min_age_years": None,
         "max_age_years": None,
     }
-    return Study(**(fields | overrides))
+    return StudyEvaluationRecord(**(fields | overrides))
 
 
-def _core_patient(patient_id: str, **overrides: Any) -> SyntheticPatient:
+def _core_patient(patient_id: str, **overrides: Any) -> PatientClinicalContext:
     [item] = [p for p in load_core_scenarios().patients if p.patient_id == patient_id]
-    return SyntheticPatient(**(item.model_dump(mode="json") | overrides))
+    return PatientClinicalContext.model_validate(item.model_dump(mode="json") | overrides)
 
 
-def _patient(**fields: Any) -> SyntheticPatient:
-    return SyntheticPatient(
+def _patient(**fields: Any) -> PatientClinicalContext:
+    return PatientClinicalContext(
         **({"patient_id": "SYNTH-PT-900", "age_years": 50, "sex": "FEMALE"} | fields)
     )
 
 
-def _reasons(study: Study, patient: SyntheticPatient) -> list[Reason]:
+def _reasons(study: StudyEvaluationRecord, patient: PatientClinicalContext) -> list[Reason]:
     return evaluate_prefilter(study, patient).exclusion_reasons
 
 
@@ -100,16 +105,17 @@ def test_sex_aliases_are_normalized_on_both_sides(study_sex: str, patient_sex: s
     assert evaluate_prefilter(_study(sex=study_sex), _patient(sex=patient_sex)).passed
 
 
-@pytest.mark.parametrize("study_sex", [None, "", "all"])
-def test_unset_or_all_study_sex_imposes_no_restriction(study_sex: str | None) -> None:
+# Blank is the stored form of "unset": the column (and `StudyEvaluationRecord.sex`) is not null.
+@pytest.mark.parametrize("study_sex", ["", "all"])
+def test_unset_or_all_study_sex_imposes_no_restriction(study_sex: str) -> None:
     assert evaluate_prefilter(_study(sex=study_sex), _patient(sex="MALE")).passed
 
 
 # --- single exclusions ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("status", ["COMPLETED", "TERMINATED", "NOT_YET_RECRUITING", "", None])
-def test_non_recruiting_study_is_excluded(status: str | None) -> None:
+@pytest.mark.parametrize("status", ["COMPLETED", "TERMINATED", "NOT_YET_RECRUITING", ""])
+def test_non_recruiting_study_is_excluded(status: str) -> None:
     assert _reasons(_study(overall_status=status), _patient()) == [Reason.STUDY_NOT_RECRUITING]
 
 
@@ -191,8 +197,9 @@ def test_result_identifies_the_pair_and_touches_no_database() -> None:
     result = evaluate_prefilter(study, patient)
 
     assert (result.passed, result.patient_id, result.nct_id) == (False, "SYNTH-PT-003", NCT_ID)
-    # Pure: inputs are never attached to a session, so evaluation cannot have issued SQL.
-    assert sa_inspect(study).transient and sa_inspect(patient).transient
+    # Pure: the inputs are plain records with no session to query through, and the domain
+    # layer may not import the ORM or the database (guardrail 5).
+    assert not isinstance(study, Base) and not isinstance(patient, Base)
 
 
 # --- PreFilterResult invariants ---------------------------------------------------------------

@@ -4,7 +4,7 @@ All values are plausible reference data, never real patient records. Locations a
 coordinates near US cancer centers, never street addresses.
 """
 
-from app.services.synthetic_patient_profiles.scenario import Scenario
+from app.domain.synthetic_patient_profiles.scenario import Scenario
 
 ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
 # Picks a scenario per patient instead of using one for the whole batch.

@@ -4,7 +4,9 @@ import logging
 import random
 import time
 
+from app.core.audit_events import AUDIT_ACTION_PATIENT_SEEDED, AUDIT_ENTITY_SYNTHETIC_PATIENT
 from app.core.exceptions import ResourceNotFoundError
+from app.domain.synthetic_patient_profiles import build_profiles
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
 from app.schemas.actor_context import ActorContext
@@ -18,12 +20,9 @@ from app.schemas.synthetic_patient import (
     SyntheticPatientSummaryRead,
     SyntheticPatientUpsertInput,
 )
-from app.services.synthetic_patient_profiles import build_profiles
 
 logger = logging.getLogger(__name__)
 
-AUDIT_ENTITY_SYNTHETIC_PATIENT = "synthetic_patient"
-AUDIT_ACTION_PATIENT_SEEDED = "PATIENT_SEEDED"
 SEED_REASON = "Synthetic patient registry seeding"
 _MAX_SEED = 2**31
 

@@ -11,7 +11,15 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import AliasPath, BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SkipValidation,
+    computed_field,
+    model_validator,
+)
 
 from app.schemas.pagination import Page
 from app.schemas.study import NCT_ID_MAX_LENGTH, NCT_ID_PATTERN
@@ -298,6 +306,29 @@ class TrialMatchUpsertInput(BaseModel):
     evaluated_patient_sha256: str | None = None
     evaluated_study_audit_entry_id: uuid.UUID | None = None
     evaluated_study_sha256: str | None = None
+
+
+class EligibilityEvaluation(BaseModel):
+    """Internal record of one evaluation's decision, before anything is persisted.
+
+    Produced by `EligibilityEngine`; the criteria fields match `TrialMatchUpsertInput` and are
+    filled only when the model ran (no model, no evaluated criteria).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    prefilter: PreFilterResult
+    patient_context: PatientClinicalContext
+    # Never re-validated: the assessment's safety validator mutates it in place, so wrapping it
+    # here would re-cap a verdict the hard-rule hold already forced to INELIGIBLE (an excluded
+    # patient with missing demographics would come back POTENTIALLY_ELIGIBLE).
+    assessment: SkipValidation[TrialClinicalAssessment]
+    llm_invoked: bool
+    llm_model: str | None = None
+    reason_for_change: str
+    evaluated_criteria: list[dict[str, Any]] = Field(default_factory=list)
+    evaluated_criteria_raw: str | None = None
+    evaluated_criteria_sha256: str | None = None
 
 
 class ReviewStatus(StrEnum):

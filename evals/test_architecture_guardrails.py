@@ -10,7 +10,8 @@
    alter/drop them.
 4. Exception hierarchy — upstream failures must never be catchable as business-rule failures.
 5. Import direction — each layer imports only downward (routers never reach past services;
-   repositories and clients never import each other).
+   repositories and clients never import each other; domain rules import only schemas and core,
+   never the ORM, the database, the network or an LLM SDK).
 6. Logging extras — an `extra` key that shadows a LogRecord attribute raises KeyError, but only
    when that log level is enabled, so it slips past tests that do not capture logs.
 7. Audited writes — trial matches reference the patient chart and trial version they used by
@@ -217,12 +218,42 @@ def test_upstream_failures_are_not_business_rule_failures() -> None:
 # Layer -> module prefixes it must never import. app/main.py and app/core/dependencies.py are the
 # composition root and may import everything.
 FORBIDDEN_IMPORTS: dict[str, tuple[str, ...]] = {
-    "routers": ("app.repositories", "app.models", "app.clients", "app.core.database"),
+    "routers": ("app.repositories", "app.models", "app.clients", "app.core.database", "app.domain"),
     "services": ("app.routers",),
-    "repositories": ("app.clients", "app.services", "app.routers"),
-    "clients": ("app.repositories", "app.models", "app.services", "app.routers"),
-    "schemas": ("app.repositories", "app.services", "app.routers", "app.clients", "app.models"),
-    "models": ("app.repositories", "app.services", "app.routers", "app.clients", "app.schemas"),
+    # Pure business rules: no persistence, no network, no LLM SDK, so a safety rule can never
+    # quietly start depending on I/O.
+    "domain": (
+        "app.repositories",
+        "app.clients",
+        "app.services",
+        "app.routers",
+        "app.agents",
+        "app.models",
+        "app.core.database",
+        "sqlalchemy",
+        "httpx",
+        "openai",
+        "langgraph",
+        "langchain",
+    ),
+    "repositories": ("app.clients", "app.services", "app.routers", "app.domain"),
+    "clients": ("app.repositories", "app.models", "app.services", "app.routers", "app.domain"),
+    "schemas": (
+        "app.repositories",
+        "app.services",
+        "app.routers",
+        "app.clients",
+        "app.models",
+        "app.domain",
+    ),
+    "models": (
+        "app.repositories",
+        "app.services",
+        "app.routers",
+        "app.clients",
+        "app.schemas",
+        "app.domain",
+    ),
 }
 
 
@@ -261,8 +292,15 @@ def test_layer_guardrail_flags_upward_and_sideways_imports(tmp_path: Path) -> No
     (app_root / "repositories" / "bad.py").write_text("from app.clients.x import Client\n")
     (app_root / "repositories" / "good.py").write_text("from app.models.x import Model\n")
     (app_root / "routers" / "bad.py").write_text("import app.repositories.x\n")
+    (app_root / "domain").mkdir()
+    (app_root / "domain" / "bad.py").write_text(
+        "from app.models.x import Model\nimport sqlalchemy\n"
+    )
+    (app_root / "domain" / "good.py").write_text("from app.schemas.x import Record\n")
 
     assert find_layer_violations(app_root) == [
+        "app/domain/bad.py -> app.models.x",
+        "app/domain/bad.py -> sqlalchemy",
         "app/repositories/bad.py -> app.clients.x",
         "app/routers/bad.py -> app.repositories.x",
     ]

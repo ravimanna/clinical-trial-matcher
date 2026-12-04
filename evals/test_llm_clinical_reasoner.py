@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from app.clients.llm_clinical_reasoner import _SYSTEM_PROMPT
 from app.core.exceptions import ExternalIntegrationError
 from app.core.logging import StructuredJsonFormatter
+from app.domain.eligibility_criteria import split_eligibility_criteria
 from app.schemas.eligibility import (
     CLAUSE_COVERAGE_FLAGS,
     CRITERIA_NOT_NUMBERED_FLAG,
@@ -27,7 +28,6 @@ from app.schemas.eligibility import (
     TrialCriteriaContext,
     criteria_not_evaluated_flag,
 )
-from app.services.eligibility_criteria import split_eligibility_criteria
 from evals.ctgov_fakes import ScriptedTransport
 from evals.openai_fakes import (
     CNS_CLAUSE,

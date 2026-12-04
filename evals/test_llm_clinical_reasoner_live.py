@@ -11,13 +11,13 @@ from openai import AsyncOpenAI
 
 from app.clients import LLMClinicalReasoner
 from app.core.config import get_settings
+from app.domain.eligibility_criteria import split_eligibility_criteria
 from app.schemas import (
     EligibilityStatus,
     PatientClinicalContext,
     TrialClinicalAssessment,
     TrialCriteriaContext,
 )
-from app.services.eligibility_criteria import split_eligibility_criteria
 from evals.helpers import SYNTHETIC_CRITERIA
 
 pytestmark = pytest.mark.live

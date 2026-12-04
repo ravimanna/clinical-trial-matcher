@@ -6,8 +6,8 @@ markdown-escaped `1\\)` numbering, `1.` lists with indented sub-points, and mult
 
 import pytest
 
+from app.domain.eligibility_criteria import split_eligibility_criteria
 from app.schemas.eligibility import ClauseType
-from app.services.eligibility_criteria import split_eligibility_criteria
 
 
 def _ids_and_texts(raw: str) -> list[tuple[str, str]]:

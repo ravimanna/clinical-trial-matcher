@@ -1,7 +1,7 @@
 """Deterministic protocol eligibility pre-filter (US-2.2).
 
-`evaluate_prefilter` is pure: it reads attributes of an already-loaded `Study` and
-`SyntheticPatient`, performs no I/O, and holds no state. It is the single implementation of the
+`evaluate_prefilter` is pure: it reads a `StudyEvaluationRecord` and a `PatientClinicalContext`,
+performs no I/O, and holds no state. It is the single implementation of the
 hard demographic/status rules, shared by single-pair matching, cohort screening, and
 `force_llm` overrides, so obvious mismatches are excluded in microseconds before any LLM call.
 
@@ -13,9 +13,13 @@ exclusion: a charting gap must never cost the patient a trial (the same principl
 labs in US-2.3), so the caller turns it into a POTENTIALLY_ELIGIBLE "record this" flag.
 """
 
-from app.models.study import Study
-from app.models.synthetic_patient import SyntheticPatient
-from app.schemas.eligibility import MissingDemographic, PreFilterExclusionReason, PreFilterResult
+from app.schemas.eligibility import (
+    MissingDemographic,
+    PatientClinicalContext,
+    PreFilterExclusionReason,
+    PreFilterResult,
+    StudyEvaluationRecord,
+)
 from app.schemas.ingestion import DEFAULT_SEX
 
 RECRUITING_STATUS = "RECRUITING"
@@ -28,7 +32,9 @@ def _normalize_sex(value: str | None) -> str | None:
     return _SEX_ALIASES.get(candidate, candidate) or None
 
 
-def evaluate_prefilter(study: Study, patient: SyntheticPatient) -> PreFilterResult:
+def evaluate_prefilter(
+    study: StudyEvaluationRecord, patient: PatientClinicalContext
+) -> PreFilterResult:
     """Apply the hard status/age/sex rules.
 
     `passed` is True only when no rule excludes and no restricted demographic is missing.
