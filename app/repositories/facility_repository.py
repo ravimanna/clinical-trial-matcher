@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, raiseload
 
 from app.models.facility import Facility
 from app.repositories.pagination import paginate
@@ -112,7 +112,9 @@ class FacilityRepository:
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[list[Facility], int]:
-        stmt = select(Facility)
+        # The directory DTO never exposes study links: raiseload makes any access fail loudly
+        # instead of attempting an implicit lazy load (illegal under asyncio).
+        stmt = select(Facility).options(raiseload(Facility.study_facilities))
         stmt = _matches_case_insensitive(stmt, Facility.state, state)
         stmt = _matches_case_insensitive(stmt, Facility.city, city)
 

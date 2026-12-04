@@ -206,7 +206,7 @@ class LLMClinicalReasoner:
                     "patient_id": patient.patient_id,
                     "reasoning_model": self._model,
                     "reasoning_error_code": exc.error_code,
-                    "latency_ms": _elapsed_ms(started),
+                    "reasoning_latency_ms": _elapsed_ms(started),
                 },
             )
             raise
@@ -218,12 +218,12 @@ class LLMClinicalReasoner:
                 "patient_id": patient.patient_id,
                 "reasoning_model": self._model,
                 "eligibility_overall_status": assessment.overall_status.value,
-                "clause_count": len(assessment.clause_evaluations),
-                "missing_flag_count": len(assessment.missing_information_flags),
+                "reasoning_clause_count": len(assessment.clause_evaluations),
+                "reasoning_missing_flag_count": len(assessment.missing_information_flags),
                 "criteria_count": coverage.criteria,
                 "criteria_retried_count": coverage.retried,
                 "criteria_unevaluated_count": coverage.unevaluated,
-                "latency_ms": _elapsed_ms(started),
+                "reasoning_latency_ms": _elapsed_ms(started),
             },
         )
         return assessment
@@ -289,9 +289,10 @@ class LLMClinicalReasoner:
                 f"{SOURCE_NAME} was unreachable or timed out.", error_code=UNAVAILABLE
             ) from exc
         except APIStatusError as exc:
+            error_code = _classify_status_error(exc)
+            outcome = "was unavailable" if error_code == UNAVAILABLE else "rejected the request"
             raise ExternalIntegrationError(
-                f"{SOURCE_NAME} rejected the request (HTTP {exc.status_code}).",
-                error_code=_classify_status_error(exc),
+                f"{SOURCE_NAME} {outcome} (HTTP {exc.status_code}).", error_code=error_code
             ) from exc
         except (
             ValidationError,

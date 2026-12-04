@@ -89,7 +89,7 @@ class SyntheticPatientService:
                 "patients_seeded": result.seeded_count,
                 "patients_created": result.created_count,
                 "patients_updated": result.updated_count,
-                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "patients_latency_ms": round((time.perf_counter() - started) * 1000, 1),
             },
         )
         return result

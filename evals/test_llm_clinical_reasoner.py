@@ -406,6 +406,8 @@ async def test_upstream_failures_map_to_external_integration_error(
 
     assert caught.value.error_code == expected_code
     assert caught.value.message.startswith("OpenAI ")
+    # The message must agree with the code: a transient outage is never reported as a rejection.
+    assert ("rejected" in caught.value.message) == (expected_code == "OPENAI_REQUEST_REJECTED")
     assert UPSTREAM_SECRET not in caught.value.message
     assert caught.value.__cause__ is not None or expected_code == "OPENAI_INVALID_RESPONSE"
 
@@ -433,11 +435,11 @@ async def test_success_log_carries_telemetry_but_no_clinical_values(
     assert payload["patient_id"] == "SYNTH-PT-002"
     assert payload["reasoning_model"] == TEST_MODEL
     assert payload["eligibility_overall_status"] == "POTENTIALLY_ELIGIBLE"
-    assert payload["clause_count"] == 4
-    assert payload["missing_flag_count"] == 1
+    assert payload["reasoning_clause_count"] == 4
+    assert payload["reasoning_missing_flag_count"] == 1
     assert (payload["criteria_count"], payload["criteria_retried_count"]) == (4, 0)
     assert payload["criteria_unevaluated_count"] == 0
-    assert payload["latency_ms"] >= 0
+    assert payload["reasoning_latency_ms"] >= 0
     assert _leaked_sentinels([record]) == []
 
 

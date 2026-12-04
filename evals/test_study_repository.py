@@ -181,6 +181,20 @@ async def test_get_by_nct_id_returns_none_when_unknown(db_session: AsyncSession)
     assert await StudyRepository(db_session).get_by_nct_id("NCT00000000") is None
 
 
+async def test_get_for_evaluation_loads_trial_facts_but_never_sites(
+    db_session: AsyncSession,
+) -> None:
+    await _upsert(db_session, _study())
+    await db_session.commit()
+    db_session.expunge_all()  # force a real query so the loader options are exercised
+
+    study = await StudyRepository(db_session).get_for_evaluation(NCT_ID)
+
+    assert study is not None and study.nct_id == NCT_ID
+    with pytest.raises(InvalidRequestError, match="lazy='raise'"):
+        _ = study.study_facilities
+
+
 # --- list_studies -----------------------------------------------------------------------------
 
 

@@ -154,7 +154,7 @@ def _unhandled_exception_record() -> logging.LogRecord:
             logging.ERROR,
             __file__,
             1,
-            "request.unhandled_exception",
+            "request.failed",
             None,
             sys.exc_info(),
         )

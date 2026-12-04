@@ -218,7 +218,7 @@ async def test_database_error_reaches_no_log_line_or_response(
     logged = capsys.readouterr().out
     assert response.status_code == 500
     assert CLINICAL_VALUE not in response.text
-    assert "request.unhandled_exception" in logged
+    assert "request.failed" in logged
     assert "DBAPIError" in logged
     assert CLINICAL_VALUE not in logged
 

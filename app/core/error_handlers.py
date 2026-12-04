@@ -51,9 +51,9 @@ def _problem_response(
 # One row per AppError subclass. Starlette resolves handlers by MRO, so the more specific
 # ResourceNotFoundError keeps its own 404 even though it subclasses DomainError.
 _APP_ERROR_RESPONSES: tuple[tuple[type[AppError], int, int, str], ...] = (
-    (ResourceNotFoundError, 404, logging.INFO, "request.resource_not_found"),
-    (ExternalIntegrationError, 502, logging.ERROR, "request.external_integration_error"),
-    (DomainError, 400, logging.WARNING, "request.domain_error"),
+    (ResourceNotFoundError, 404, logging.INFO, "request.not_found"),
+    (ExternalIntegrationError, 502, logging.ERROR, "request.upstream_failed"),
+    (DomainError, 400, logging.WARNING, "request.rejected"),
 )
 
 
@@ -63,7 +63,7 @@ def _app_error_handler(
     async def handle(request: Request, exc: Exception) -> JSONResponse:
         if not isinstance(exc, AppError):  # pragma: no cover - registration guarantees this
             raise exc
-        logger.log(log_level, event, extra={"error_code": exc.error_code})
+        logger.log(log_level, event, extra={"app_error_code": exc.error_code})
         return _problem_response(
             request, status_code=status_code, error_code=exc.error_code, detail=exc.message
         )

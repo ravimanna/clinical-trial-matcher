@@ -100,7 +100,7 @@ class EligibilityService:
         patient = await self._patients.get_by_patient_id(request.patient_id)
         if patient is None:
             raise ResourceNotFoundError(f"Synthetic patient {request.patient_id} not found.")
-        study = await self._studies.get_by_nct_id(request.nct_id)
+        study = await self._studies.get_for_evaluation(request.nct_id)
         if study is None:
             raise ResourceNotFoundError(f"Study {request.nct_id} not found.")
 
@@ -118,7 +118,7 @@ class EligibilityService:
                 "eligibility_llm_invoked": evaluation.llm_invoked,
                 "eligibility_overall_status": result.overall_status.value,
                 "trial_match_created": created,
-                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "eligibility_latency_ms": round((time.perf_counter() - started) * 1000, 1),
             },
         )
         return result

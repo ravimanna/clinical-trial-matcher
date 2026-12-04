@@ -13,7 +13,10 @@
    repositories and clients never import each other; domain rules import only schemas and core,
    never the ORM, the database, the network or an LLM SDK).
 6. Logging extras — an `extra` key that shadows a LogRecord attribute raises KeyError, but only
-   when that log level is enabled, so it slips past tests that do not capture logs.
+   when that log level is enabled, so it slips past tests that do not capture logs. Generic keys
+   (`path`, `status_code`, `latency_ms`, ...) must carry a domain prefix so fields from different
+   modules never mean different things under one name, and `**` splats are refused because their
+   keys cannot be checked. Event names are `noun.past_verb`.
 7. Audited writes — trial matches reference the patient chart and trial version they used by
    their PATIENT_SEEDED / STUDY_INGESTED audit entries (US-2.4). A write that skipped the audit
    would leave no version to reference, so only the audited services may write them.
@@ -21,6 +24,7 @@
 
 import ast
 import logging
+import re
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -37,6 +41,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from app.core.database import NAMING_CONVENTION, Base, get_db_session
 from app.core.dependencies import DbSessionDep
+from app.core.error_handlers import _APP_ERROR_RESPONSES
 from app.core.exceptions import (
     AppError,
     DomainError,
@@ -347,6 +352,122 @@ def test_log_extra_guardrail_flags_reserved_keys(tmp_path: Path) -> None:
     assert find_reserved_log_extra_keys(app_root) == [
         "app/svc.py:1 created",
         "app/svc.py:2 name",
+    ]
+
+
+# Generic field names that mean different things in different modules: always domain-prefix them
+# (`request_path`, `ctgov_attempt`, `reasoning_latency_ms`).
+UNPREFIXED_LOG_EXTRA_KEYS = frozenset(
+    {
+        "attempt",
+        "count",
+        "delay_seconds",
+        "duration_ms",
+        "env",
+        "error_code",
+        "error_type",
+        "latency_ms",
+        "method",
+        "path",
+        "status",
+        "status_code",
+    }
+)
+LOG_METHODS = frozenset({"debug", "info", "warning", "error", "exception", "critical", "log"})
+# noun.past_verb: `request.completed`, `clinical_reasoning.coverage_retry_failed`, and the common
+# irregular participles (`request.not_found`).
+EVENT_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]*(ed|found|sent|built|held|run)$")
+
+
+def _log_calls(app_root: Path) -> Iterator[tuple[Path, ast.Call]]:
+    for path in sorted(app_root.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in LOG_METHODS
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "logger"
+            ):
+                yield path, node
+
+
+def find_unprefixed_log_extra_keys(app_root: Path) -> list[str]:
+    """Return `file:line key` for each generic or unverifiable (`**`) key in a logger `extra`."""
+    hits: list[str] = []
+    for path, call in _log_calls(app_root):
+        for keyword in call.keywords:
+            if keyword.arg != "extra" or not isinstance(keyword.value, ast.Dict):
+                continue
+            for key, value in zip(keyword.value.keys, keyword.value.values, strict=True):
+                location = f"{path.relative_to(app_root.parent)}:{value.lineno}"
+                if key is None:
+                    hits.append(f"{location} **")
+                elif isinstance(key, ast.Constant) and key.value in UNPREFIXED_LOG_EXTRA_KEYS:
+                    hits.append(f"{location} {key.value}")
+    return hits
+
+
+def find_misnamed_log_events(app_root: Path) -> list[str]:
+    """Return `file:line event` for each literal event name that is not `noun.past_verb`."""
+    hits: list[str] = []
+    for path, call in _log_calls(app_root):
+        # logger.log(level, event, ...) carries the event second; every other method first.
+        position = 1 if isinstance(call.func, ast.Attribute) and call.func.attr == "log" else 0
+        if len(call.args) <= position:
+            continue
+        event = call.args[position]
+        if isinstance(event, ast.Constant) and isinstance(event.value, str):
+            if not EVENT_NAME_PATTERN.match(event.value):
+                hits.append(f"{path.relative_to(app_root.parent)}:{event.lineno} {event.value}")
+    return hits
+
+
+def test_log_extra_keys_are_domain_prefixed() -> None:
+    hits = find_unprefixed_log_extra_keys(PROJECT_ROOT / "app")
+
+    assert not hits, f"Domain-prefix these extra keys (or spell out the ** splat): {hits}"
+
+
+def test_log_extra_prefix_guardrail_flags_generic_keys_and_splats(tmp_path: Path) -> None:
+    app_root = tmp_path / "app"
+    app_root.mkdir()
+    (app_root / "svc.py").write_text(
+        'logger.info("x.listed", extra={"path": 1, "request_path": 2})\n'
+        'logger.warning("y.retried", extra={"ctgov_attempt": 1, **failure})\n'
+        'other.info("z.listed", extra={"path": 1})\n'
+    )
+
+    assert find_unprefixed_log_extra_keys(app_root) == ["app/svc.py:1 path", "app/svc.py:2 **"]
+
+
+def test_log_event_names_are_noun_past_verb() -> None:
+    hits = find_misnamed_log_events(PROJECT_ROOT / "app")
+
+    assert not hits, f"Rename these events to noun.past_verb: {hits}"
+
+
+def test_app_error_log_events_are_noun_past_verb() -> None:
+    # The error-handler table passes its events through a variable, out of the AST scan's reach.
+    events = [event for *_, event in _APP_ERROR_RESPONSES]
+
+    assert all(EVENT_NAME_PATTERN.match(event) for event in events), events
+
+
+def test_log_event_guardrail_flags_misnamed_events(tmp_path: Path) -> None:
+    app_root = tmp_path / "app"
+    app_root.mkdir()
+    (app_root / "svc.py").write_text(
+        'logger.info("app.startup")\n'
+        'logger.log(level, "request.completed")\n'
+        'logger.log(level, "ctgov.retry")\n'
+        'logger.exception("request.unhandled_exception")\n'
+    )
+
+    assert find_misnamed_log_events(app_root) == [
+        "app/svc.py:1 app.startup",
+        "app/svc.py:3 ctgov.retry",
+        "app/svc.py:4 request.unhandled_exception",
     ]
 
 

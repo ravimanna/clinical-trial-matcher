@@ -262,7 +262,7 @@ class ClinicalTrialsClient:
                 failure = "timeout" if isinstance(exc, httpx.TimeoutException) else "transport"
                 if is_last_attempt:
                     raise self._unavailable(attempts, failure) from exc
-                await self._backoff(attempt, error_type=type(exc).__name__)
+                await self._backoff(attempt, ctgov_error_type=type(exc).__name__)
                 continue
 
             if response.is_success:
@@ -274,15 +274,26 @@ class ClinicalTrialsClient:
                 )
             if is_last_attempt:
                 raise self._unavailable(attempts, f"HTTP {response.status_code}")
-            await self._backoff(attempt, status_code=response.status_code)
+            await self._backoff(attempt, ctgov_status_code=response.status_code)
 
         raise AssertionError("unreachable: the retry loop always returns or raises")
 
-    async def _backoff(self, attempt: int, **failure: str | int) -> None:
+    async def _backoff(
+        self,
+        attempt: int,
+        *,
+        ctgov_status_code: int | None = None,
+        ctgov_error_type: str | None = None,
+    ) -> None:
         delay = BACKOFF_BASE_SECONDS * 2**attempt
         logger.warning(
-            "ctgov.retry",
-            extra={"attempt": attempt + 1, "delay_seconds": delay, **failure},
+            "ctgov_request.retried",
+            extra={
+                "ctgov_attempt": attempt + 1,
+                "ctgov_delay_seconds": delay,
+                "ctgov_status_code": ctgov_status_code,
+                "ctgov_error_type": ctgov_error_type,
+            },
         )
         await self._sleep(delay)
 

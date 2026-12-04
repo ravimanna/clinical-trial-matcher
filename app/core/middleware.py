@@ -55,17 +55,17 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive, send_with_request_id)
         except Exception:
-            logger.exception("request.unhandled_exception")
+            logger.exception("request.failed")
             raise
         finally:
             logger.log(
                 logging.ERROR if status_code >= 500 else logging.INFO,
                 "request.completed",
                 extra={
-                    "method": scope["method"],
-                    "path": scope["path"],
-                    "status_code": status_code,
-                    "duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
+                    "request_method": scope["method"],
+                    "request_path": scope["path"],
+                    "request_status_code": status_code,
+                    "request_duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
                 },
             )
             request_id_ctx.reset(token)

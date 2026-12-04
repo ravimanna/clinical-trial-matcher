@@ -24,7 +24,10 @@ API_V1_PREFIX = "/api/v1"
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    logger.info("app.startup", extra={"app_name": settings.APP_NAME, "env": settings.ENVIRONMENT})
+    logger.info(
+        "app.started",
+        extra={"app_name": settings.APP_NAME, "app_environment": settings.ENVIRONMENT},
+    )
     async with AsyncExitStack() as clients:
         # One pooled client per upstream for the app's lifetime; closed (with its connections)
         # on shutdown.
@@ -47,7 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         yield
     await engine.dispose()
-    logger.info("app.shutdown")
+    logger.info("app.stopped")
 
 
 def create_app() -> FastAPI:

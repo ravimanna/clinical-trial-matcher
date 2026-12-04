@@ -83,7 +83,7 @@ class StudyService:
                 "studies_fetched": summary.fetched,
                 "studies_created": summary.created,
                 "studies_updated": summary.updated,
-                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "studies_latency_ms": round((time.perf_counter() - started) * 1000, 1),
             },
         )
         return summary

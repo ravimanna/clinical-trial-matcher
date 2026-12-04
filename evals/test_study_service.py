@@ -194,4 +194,4 @@ async def test_ingest_emits_structured_summary_log(
         2,
         0,
     )
-    assert fields["latency_ms"] >= 0
+    assert fields["studies_latency_ms"] >= 0

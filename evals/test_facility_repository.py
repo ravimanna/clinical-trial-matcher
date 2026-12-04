@@ -7,6 +7,7 @@ import hashlib
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.hashing import facility_canonical_key
@@ -242,3 +243,12 @@ async def test_list_facilities_page_past_end_keeps_filtered_total(
 
     assert items == []
     assert total == 3
+
+
+async def test_list_facilities_never_loads_study_links(directory: FacilityRepository) -> None:
+    items, _ = await directory.list_facilities(limit=1)
+
+    # lazy='raise' (from raiseload) rather than an implicit lazy load, which under asyncio would
+    # surface as a confusing MissingGreenlet far from the query that caused it.
+    with pytest.raises(InvalidRequestError, match="lazy='raise'"):
+        _ = items[0].study_facilities

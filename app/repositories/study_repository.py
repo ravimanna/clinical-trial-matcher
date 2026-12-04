@@ -117,6 +117,13 @@ class StudyRepository:
             select(Study).where(Study.nct_id == nct_id).options(_WITH_SITES)
         )
 
+    async def get_for_evaluation(self, nct_id: str) -> Study | None:
+        """The study without its sites: eligibility uses only trial facts, and a large trial can
+        list hundreds of sites (raiseload overrides the model's lazy="selectin")."""
+        return await self._session.scalar(
+            select(Study).where(Study.nct_id == nct_id).options(raiseload(Study.study_facilities))
+        )
+
     async def list_studies(self, *, limit: int = 20, offset: int = 0) -> tuple[list[Study], int]:
         # Summaries never expose sites; raiseload overrides the model's lazy="selectin" so a list
         # page does not load every site of every study (and fails loudly if anything tries).
