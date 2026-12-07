@@ -4,7 +4,7 @@ Matches patients to recruiting clinical trials and nearby hospital sites, and ma
 
 The system runs only on public **ClinicalTrials.gov v2** data and **synthetic FHIR-aligned patient profiles**. It contains no real patient data (PHI or PII).
 
-> **Status:** Phases 0–1 are complete. Phase 2 is in progress: the synthetic patient registry and deterministic pre-filter are built, while LLM reasoning and the eligibility API are next. See [Roadmap](#roadmap).
+> **Status:** Phases 0–3 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. Phase 4 (the human sign-off workflow) is next. See [Roadmap](#roadmap).
 
 ---
 
@@ -34,13 +34,13 @@ A higher-resolution raster version is in [architecture.png](architecture.png).
 ### Why this architecture?
 
 - **A deterministic pre-filter before the LLM, not LLM-only screening.** Sending every (patient, trial) pair to an LLM is slow and expensive, and the model can get simple facts wrong, such as an age bound. Deterministic SQL and Python rules for recruiting status, age and sex remove these mismatches in milliseconds at zero token cost. pgvector then ranks the trials that remain, and the LLM reads only those trials' free-text criteria. Trial data stays current because it's re-ingested from ClinicalTrials.gov, not built into a model.
-- **`POTENTIALLY_ELIGIBLE` coercion** *(planned, US-2.3)*. A missing baseline result, such as LVEF or PD-L1, is not evidence of eligibility. A model validator will set the final verdict from the clause results: any `VIOLATED` clause makes it `INELIGIBLE`. Otherwise, any unknown clause or missing-data flag makes it `POTENTIALLY_ELIGIBLE`. A patient is therefore never referred as `ELIGIBLE` on incomplete workup, and the assessment lists the tests to order. Clause citations and the human reviewer are there to catch clauses the model marks satisfied by mistake.
-- **SHA-256 audit entries in the same transaction.** Each audited change writes an append-only entry in the same database transaction as the change itself. A committed change therefore always has its audit entry, and a rolled-back change never leaves one behind. Each read recomputes the digest of the stored snapshot, so a snapshot edited without updating its digest shows up as `integrity_verified: false`. This detects careless or accidental edits, not deliberate tampering: someone with write access could rewrite both the snapshot and the digest. Full tamper-evidence would need hash-chaining, a signing key kept outside the database, or database grants that block UPDATE and DELETE on `audit_logs`.
+- **`POTENTIALLY_ELIGIBLE` coercion in code, not in the prompt.** A missing baseline result, such as LVEF or PD-L1, is not evidence of eligibility. The model only reports whether the chart shows each criterion; code decides what that means for an inclusion or an exclusion ([D-14](cross-story-decisions.md#d-14-the-ai-reports-facts-code-decides-each-criterions-direction)) and sets the final verdict: any `VIOLATED` clause makes it `INELIGIBLE`; otherwise any unknown clause, missing-data flag or unevaluated inclusion or exclusion section caps it at `POTENTIALLY_ELIGIBLE`. A patient is therefore never referred as `ELIGIBLE` on incomplete workup, and the assessment lists the tests to order. Clause citations and the human reviewer are there to catch clauses the model marks satisfied by mistake.
+- **SHA-256 audit entries in the same transaction.** Each audited change writes an append-only entry in the same database transaction as the change itself. A committed change therefore always has its audit entry, and a rolled-back change never leaves one behind. A database trigger rejects `UPDATE`, `DELETE` and `TRUNCATE` on `audit_logs`, and each entry's digest covers who, what, when, why and the snapshot. Every read recomputes it, so an entry altered behind the trigger shows up as `integrity_verified: false`. The limits: the table owner can disable the trigger and rewrite an entry together with its digest, and a deleted entry leaves no trace. Closing both needs hash-chaining or a signing key kept outside the database ([Deferred Work](user-stories.md#deferred-work)).
 
 The codebase follows Clean Architecture. Imports only point downward, and a test enforces this:
 
 ```
-routers → services → {repositories, clients} → {models, schemas, core}
+routers → services → {repositories, clients, domain} → {models, schemas, core}
 ```
 
 | Layer | Path | Responsibility |
@@ -48,7 +48,8 @@ routers → services → {repositories, clients} → {models, schemas, core}
 | Composition root | `app/main.py` | `create_app()`, lifespan, middleware, error handlers and router wiring. No business logic. |
 | Core | `app/core/` | Settings, async engine and session, DI factories, exception hierarchy, JSON logging, ASGI middleware, RFC 7807 handlers |
 | Routers | `app/routers/` | Thin HTTP controllers that validate input, call one service and return a DTO |
-| Services | `app/services/` | Business workflows and pure domain helpers (eligibility pre-filter, synthetic profile builder) |
+| Services | `app/services/` | Business workflows: they orchestrate repositories, clients and domain rules |
+| Domain | `app/domain/` | Pure business rules with no I/O: eligibility pre-filter, verdict rules, criteria numbering, site distance, synthetic profiles. A test proves they never touch the database, network or AI provider. |
 | Repositories | `app/repositories/` | Domain queries and upserts. They call `flush()` only and never commit. |
 | Clients | `app/clients/` | Typed async integrations that normalize upstream payloads immediately |
 | Models / Schemas | `app/models/`, `app/schemas/` | SQLAlchemy 2.0 entities and Pydantic v2 DTOs and transfer records |
@@ -64,6 +65,7 @@ New to the codebase? The [code tour](code-tour.md) follows one eligibility evalu
 - **Python 3.11+**, **FastAPI**, **Pydantic v2**, **pydantic-settings**
 - **PostgreSQL 16 + pgvector**, **SQLAlchemy 2.0 (async, asyncpg)**, **Alembic**
 - **httpx** for upstream calls, with bounded exponential-backoff retries
+- **OpenAI**: `gpt-4o` structured outputs for clause-level reasoning, `text-embedding-3-small` for ranking
 - **LangGraph** with `AsyncPostgresSaver` for the HITL workflow and Co-Pilot (planned)
 - **FastMCP** to expose trial search as MCP tools (planned)
 - **Streamlit** reviewer UI (planned)
@@ -86,6 +88,8 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
+Or, with [uv](https://docs.astral.sh/uv/) and the committed lock file: `uv sync --extra dev`.
+
 ### 2. Configure
 
 ```bash
@@ -100,6 +104,12 @@ cp .env.example .env
 | `DATABASE_URL` | *required* | Async database URL. `.env.example` has the local Docker value; the app refuses to start without it. |
 | `HTTP_TIMEOUT_SECONDS` | `10.0` | Timeout for outbound HTTP calls |
 | `CTGOV_BASE_URL` | `https://clinicaltrials.gov/api/v2` | ClinicalTrials.gov API base URL |
+| `CENSUS_GAZETTEER_BASE_URL` | Census Gazetteer files URL | Source of the zip-code centres |
+| `OPENAI_API_KEY` | *empty* | Needed only by evaluation, cohort screening, patient search and embeddings; everything else runs without it |
+| `OPENAI_ELIGIBILITY_MODEL` | `gpt-4o` | Clause-level reasoning model ([D-15](cross-story-decisions.md#d-15-eligibility-reasoning-uses-gpt-4o)). Changing it re-judges stored AI verdicts on the next screening. |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Ranking model; changing it re-embeds every trial on the next refresh |
+| `OPENAI_TIMEOUT_SECONDS` | `120.0` | Per attempt |
+| `OPENAI_MAX_RETRIES` | `2` | SDK retries with backoff before a call is reported as failed |
 
 `.env` is git-ignored. Never commit it.
 
@@ -165,7 +175,7 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Liveness check |
-| `POST` | `/api/v1/studies/ingest` | Fetch, normalize and upsert studies by NCT ID. Returns `fetched`, `created`, `updated` and `nct_ids`. |
+| `POST` | `/api/v1/studies/ingest` | Search by condition, intervention or status, then normalize and upsert by NCT ID and embed. Returns `fetched`, `created`, `updated`, `nct_ids`, `embedded` and `embedding_pending`. |
 | `POST` | `/api/v1/studies/embeddings/refresh` | Embed trials whose searchable representation is missing or out of date (US-3.1) |
 | `GET` | `/api/v1/studies` | Paginated study catalog |
 | `GET` | `/api/v1/studies/{nct_id}` | Study detail with its canonical facilities |
@@ -207,9 +217,9 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | **PII scrubbing** *(planned, US-5.1)* | SSNs, phone numbers, emails and MRNs are redacted from free text before any LLM call. Lab values such as `eGFR 68.5` are kept. |
 | **No false-positive eligibility** | The verdict cap is code, not prompt: a validator forces any `VIOLATED` clause to `INELIGIBLE`, and any unknown clause or missing item to at most `POTENTIALLY_ELIGIBLE`. The model only says whether the chart shows each criterion; code decides what that means for eligibility. A clause decided without chart evidence becomes unknown, and recorded-fact hard rules always win (US-2.3, US-2.4). |
 | **Mandatory human sign-off** *(planned, US-4.2)* | Every verdict is returned as `PENDING_REVIEW` today. The LangGraph `interrupt()` will hold each recommendation until a reviewer resumes it with `reviewer_id`, `approved` and `reason_for_change`. |
-| **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and its SHA-256 digest. The repository has no update or delete methods, and a guardrail test checks this. |
-| **Integrity check** | Read endpoints reload each row from the database and recompute its digest, so a snapshot edited without updating its digest is flagged. A row whose snapshot and digest were both rewritten still passes. See [Why this architecture?](#why-this-architecture) for what full tamper-evidence would need. |
-| **Privacy-safe logging** | Logs are single-line JSON with IDs, verdicts and latency only. No payload values are logged. |
+| **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and a SHA-256 digest over all of them. The repository has no update or delete methods (a guardrail test checks this), and a database trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`. |
+| **Integrity check** | Read endpoints reload each row from the database and recompute its digest, so a row altered without updating its digest is flagged, and a row with an unrecognised digest scheme fails rather than passes. A row whose content and digest were both rewritten still passes. See [Why this architecture?](#why-this-architecture) for what full tamper-evidence would need. |
+| **Privacy-safe logging** | Logs are single-line JSON with IDs, verdicts and latency only. No payload values are logged. Exceptions are logged by type and stack frames without their messages outside `ENVIRONMENT=local`, and third-party loggers are capped so `DEBUG` never writes the chart sent to OpenAI ([D-8](cross-story-decisions.md#d-8-patient-data-never-leaves-through-logs-errors-or-the-ai-payload)). |
 
 Audit events: `STUDY_INGESTED`, `PATIENT_SEEDED`, `MATCH_EVALUATED`, `COHORT_SCREENING` and `PATIENT_SEARCH` are recorded today. `HUMAN_IN_THE_LOOP_SIGNOFF` is planned (US-4.2).
 
@@ -245,7 +255,7 @@ alembic check                 # confirms there is no drift between models and mi
 
 - **Isolated database:** tests run against a disposable `<db>_test` database, which is recreated and migrated once per session. Set `TEST_DATABASE_URL` to override it; names that don't end in `_test` are refused.
 - **Per-test rollback:** each test runs inside an outer transaction that is rolled back afterward.
-- **No live network:** ClinicalTrials.gov and the LLM are faked at the transport layer with `httpx.MockTransport`, and retry delays are set to zero.
+- **No live network by default:** ClinicalTrials.gov, the Census and OpenAI are faked at the transport layer with `httpx.MockTransport`, and retry delays are set to zero. Live-model tests are opt-in with `pytest -m live` and need `OPENAI_API_KEY`; their findings are recorded in [model-evaluations.md](model-evaluations.md).
 - **Architecture guardrails:** `evals/test_architecture_guardrails.py` checks that imports only point downward (with an AST scan), that every route uses a single DB session, that every model module is registered, that constraint names are deterministic, and that log `extra` keys don't collide with `LogRecord` attributes. Each guardrail has a negative control that proves it can fail. `evals/test_audit_log_repository.py` checks that the audit repository stays append-only.
 
 ---
@@ -277,7 +287,8 @@ clinical-trial-matcher/
 │   ├── schemas/              # Pydantic v2 DTOs and transfer records
 │   ├── repositories/         # Domain persistence
 │   ├── clients/              # External API clients
-│   ├── services/             # Workflows and pure domain helpers
+│   ├── services/             # Workflows
+│   ├── domain/               # Pure business rules (no I/O)
 │   ├── agents/               # LangGraph (Phase 4)
 │   ├── routers/              # Thin APIRouters
 │   └── data/                 # Synthetic scenario fixtures
