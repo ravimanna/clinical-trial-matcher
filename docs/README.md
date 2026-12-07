@@ -205,13 +205,13 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 |---|---|
 | **Zero PHI** | Patients must match `SYNTH-PT-*`, and the seed schema uses `extra="forbid"`, so stray identifier fields are rejected. |
 | **PII scrubbing** *(planned, US-5.1)* | SSNs, phone numbers, emails and MRNs are redacted from free text before any LLM call. Lab values such as `eGFR 68.5` are kept. |
-| **No false-positive eligibility** *(planned, US-2.3)* | A model validator will force any `VIOLATED` clause to `INELIGIBLE`, and any missing lab to `POTENTIALLY_ELIGIBLE`. |
-| **Mandatory human sign-off** *(planned, US-4.2)* | The LangGraph `interrupt()` will hold each recommendation until a reviewer resumes it with `reviewer_id`, `approved` and `reason_for_change`. |
+| **No false-positive eligibility** | The verdict cap is code, not prompt: a validator forces any `VIOLATED` clause to `INELIGIBLE`, and any unknown clause or missing item to at most `POTENTIALLY_ELIGIBLE`. The model only says whether the chart shows each criterion; code decides what that means for eligibility. A clause decided without chart evidence becomes unknown, and recorded-fact hard rules always win (US-2.3, US-2.4). |
+| **Mandatory human sign-off** *(planned, US-4.2)* | Every verdict is returned as `PENDING_REVIEW` today. The LangGraph `interrupt()` will hold each recommendation until a reviewer resumes it with `reviewer_id`, `approved` and `reason_for_change`. |
 | **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and its SHA-256 digest. The repository has no update or delete methods, and a guardrail test checks this. |
 | **Integrity check** | Read endpoints reload each row from the database and recompute its digest, so a snapshot edited without updating its digest is flagged. A row whose snapshot and digest were both rewritten still passes. See [Why this architecture?](#why-this-architecture) for what full tamper-evidence would need. |
 | **Privacy-safe logging** | Logs are single-line JSON with IDs, verdicts and latency only. No payload values are logged. |
 
-Audit events: `STUDY_INGESTED` and `PATIENT_SEEDED` are recorded today. `MATCH_EVALUATED`, `COHORT_SCREENING` and `HUMAN_IN_THE_LOOP_SIGNOFF` are planned.
+Audit events: `STUDY_INGESTED`, `PATIENT_SEEDED`, `MATCH_EVALUATED`, `COHORT_SCREENING` and `PATIENT_SEARCH` are recorded today. `HUMAN_IN_THE_LOOP_SIGNOFF` is planned (US-4.2).
 
 The ledger is *inspired by* 21 CFR Part 11 to show the design pattern. This project is a portfolio and reference implementation. It is not a validated system and must not be used for real clinical decisions.
 
@@ -221,14 +221,16 @@ The ledger is *inspired by* 21 CFR Part 11 to show the design pattern. This proj
 
 | Table | Purpose |
 |---|---|
-| `studies` | One row per NCT ID: normalized eligibility (sex, age in years), raw criteria text, and `criteria_embedding` as `Vector(1536)` |
+| `studies` | One row per NCT ID: normalized eligibility (sex, age in years) and raw criteria text |
+| `study_criteria_embeddings` | One `Vector(1536)` per study for similarity ranking, with the digest of the text embedded and the model, so it is recomputed only when either changes. Rebuildable, so not audited. |
 | `facilities` | Canonical hospitals, deduplicated by a SHA-256 key over normalized name, city, state and country. Missing coordinates are backfilled. |
 | `study_facilities` | Many-to-many link with per-study recruitment status and local contact |
 | `synthetic_patients` | Synthetic FHIR-aligned profiles with JSONB conditions, biomarkers, labs and medications |
+| `zip_centroids` | Census zip-code centres (ZCTA Gazetteer), used to measure site distance locally so no patient location is sent out |
 | `audit_logs` | Append-only ledger with `payload_sha256` |
-| `trial_matches` *(planned)* | One assessment per (patient, study) |
+| `trial_matches` | The current assessment per (patient, study): verdict, clause-by-clause reasoning, missing-workup flags, the model and reasoning contract version, and the criteria as evaluated. It references the audited chart and trial versions it judged, with their fingerprints, rather than copying them. |
 
-Migrations are in `alembic/versions/` (`0001_enable_pgvector`, `0002_studies_mdm_and_audit`, `0003_synthetic_patients`).
+Migrations are in `alembic/versions/` (`0001_enable_pgvector` to `0012_reasoning_version`).
 
 ---
 
