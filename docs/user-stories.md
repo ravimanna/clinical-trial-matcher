@@ -359,6 +359,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * The default model is now `gpt-4o` (D-15, [E-8](model-evaluations.md#e-8-whole-trial-gpt-4o-mini-vs-gpt-4o-nct06568939), [E-9](model-evaluations.md#e-9-re-checks-after-switching-to-gpt-4o)).
     * The trial's title is no longer sent to the model, a partial fix for trastuzumab read as an ADC ([E-10](model-evaluations.md#e-10-trastuzumab-read-as-an-adc-nct05950945-whole-trial-case)).
     * A worked prompt example completes that fix; a restructure of the whole prompt shifted other answers and was reverted, so the prompt is edited only with the known-hard set run before and after ([E-11](model-evaluations.md#e-11-a-worked-example-fixes-trastuzumab-a-prompt-restructure-shifts-answers)).
+    * `REASONING_CONTRACT_VERSION` is now `3`, so batches re-judge verdicts made before the trastuzumab example. It reverses E-11's choice not to bump: no verdict changed, but a reused match still showed reviewers trastuzumab read as an ADC (seen live in a US-3.4 search).
     * **Open:** the model's own overall verdict is only ever lowered, so an Ineligible claim with no violated clause stands. Not yet observed live.
 
 * **US-2.4: Evaluate and Record a Patient–Trial Eligibility Assessment**

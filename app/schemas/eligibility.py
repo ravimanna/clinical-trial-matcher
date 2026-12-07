@@ -131,10 +131,12 @@ def clause_status(clause_type: ClauseType, answer: ConditionAnswer) -> ClauseSta
     return _CLAUSE_STATUS.get((clause_type, answer), ClauseStatus.UNKNOWN_NEEDS_LABS)
 
 
-# Which reasoning contract produced a stored verdict. "2": the model answers ConditionAnswer and
-# code derives the status. Matches from before (null) had the model choose the status itself, so
-# they are never reused in place of a fresh evaluation (US-3.3).
-REASONING_CONTRACT_VERSION = "2"
+# Which reasoning contract produced a stored verdict; batches reuse only the current one (US-3.3).
+# Null: the model chose each status itself. "2": the model answers ConditionAnswer and code
+# derives the status. "3": "2" plus the worked example that stops trastuzumab being read as an
+# antibody-drug conjugate (model-evaluations E-11); bumped so reused verdicts never show that
+# misreading to a reviewer.
+REASONING_CONTRACT_VERSION = "3"
 
 
 # The exact evidence text the reasoner must write when the chart holds nothing relevant.

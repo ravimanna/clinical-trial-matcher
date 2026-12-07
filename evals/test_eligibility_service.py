@@ -346,7 +346,7 @@ async def test_clear_match_persists_eligible_with_clause_citations(
         for clause, answer in zip(ELIGIBLE_PAYLOAD["clause_evaluations"], answers, strict=True)
     ]
     assert stored.llm_model == TEST_MODEL
-    assert stored.reasoning_version == "2"
+    assert stored.reasoning_version == "3"
 
 
 async def test_stored_criteria_are_numbered_for_the_reasoner(db_session: AsyncSession) -> None:
@@ -823,7 +823,7 @@ async def test_stored_clause_keeps_the_models_answer_beside_the_derived_status(
     await seed_eligibility_fixtures(db_session)
     result = await _evaluate_pt001(db_session)
 
-    assert result.reasoning_version == "2"
+    assert result.reasoning_version == "3"
     assert [
         (c.clause_type, c.patient_meets_condition, c.status) for c in result.clause_evaluations
     ] == [
@@ -833,7 +833,7 @@ async def test_stored_clause_keeps_the_models_answer_beside_the_derived_status(
         (ClauseType.EXCLUSION, ConditionAnswer.NO, ClauseStatus.SATISFIED),
     ]
     (entry,) = await _audit_entries(db_session)
-    assert entry.payload_snapshot["reasoning_version"] == "2"
+    assert entry.payload_snapshot["reasoning_version"] == "3"
     assert entry.payload_snapshot["clause_evaluations"][3]["patient_meets_condition"] == "NO"
 
 

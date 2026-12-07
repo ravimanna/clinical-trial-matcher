@@ -120,6 +120,7 @@ def test_ai_verdict_from_an_earlier_reasoning_version_is_never_reused() -> None:
 
     assert not is_reusable(_existing(patient, reasoning_version=None), **current)
     assert not is_reusable(_existing(patient, reasoning_version="1"), **current)
+    assert not is_reusable(_existing(patient, reasoning_version="2"), **current)
     # A hard-rule-only verdict involved no model reasoning, so it has no version to be outdated.
     assert is_reusable(_existing(patient, llm_model=None, reasoning_version=None), **current)
 
