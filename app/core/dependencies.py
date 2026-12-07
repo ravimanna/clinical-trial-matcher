@@ -10,8 +10,8 @@ Every repository factory takes `DbSessionDep`, so all repositories behind one re
 single AsyncSession and therefore a single atomic transaction.
 
 The external HTTP connection pool (`httpx.AsyncClient`) and the `AsyncOpenAI` client are owned by
-`app.main.lifespan` and read from `app.state`; tests replace `_get_clinical_trials_client` and
-`_get_llm_clinical_reasoner` via `app.dependency_overrides`.
+`app.main.lifespan` and read from `app.state`; tests replace `_get_clinical_trials_client`,
+`_get_llm_clinical_reasoner` and `_get_embedding_client` via `app.dependency_overrides`.
 """
 
 from collections.abc import Callable
@@ -23,16 +23,19 @@ from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.clinical_trials import ClinicalTrialsClient
+from app.clients.embedding_client import EmbeddingClient
 from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
 from app.core.config import Settings, get_settings
 from app.core.database import get_db_session
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.facility_repository import FacilityRepository
+from app.repositories.study_criteria_embedding_repository import StudyCriteriaEmbeddingRepository
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
 from app.repositories.trial_match_repository import TrialMatchRepository
 from app.schemas.actor_context import ActorContext
 from app.services.audit_log_service import AuditLogService
+from app.services.candidate_trial_service import CandidateTrialService
 from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
 from app.services.study_service import StudyService
@@ -71,8 +74,20 @@ def _get_llm_clinical_reasoner(
     return LLMClinicalReasoner(openai_client) if openai_client is not None else None
 
 
+def _get_embedding_client(
+    openai_client: Annotated[AsyncOpenAI | None, Depends(_get_openai_client)],
+) -> EmbeddingClient | None:
+    return EmbeddingClient(openai_client) if openai_client is not None else None
+
+
 def _get_study_repository(session: DbSessionDep) -> StudyRepository:
     return StudyRepository(session)
+
+
+def _get_study_criteria_embedding_repository(
+    session: DbSessionDep,
+) -> StudyCriteriaEmbeddingRepository:
+    return StudyCriteriaEmbeddingRepository(session)
 
 
 def _get_facility_repository(session: DbSessionDep) -> FacilityRepository:
@@ -99,9 +114,18 @@ def get_study_service(
     study_repository: Annotated[StudyRepository, Depends(_get_study_repository)],
     facility_repository: Annotated[FacilityRepository, Depends(_get_facility_repository)],
     audit_log_repository: Annotated[AuditLogRepository, Depends(_get_audit_log_repository)],
+    embedding_repository: Annotated[
+        StudyCriteriaEmbeddingRepository, Depends(_get_study_criteria_embedding_repository)
+    ],
+    embedding_client: Annotated[EmbeddingClient | None, Depends(_get_embedding_client)],
 ) -> StudyService:
     return StudyService(
-        clinical_trials_client, study_repository, facility_repository, audit_log_repository
+        clinical_trials_client,
+        study_repository,
+        facility_repository,
+        audit_log_repository,
+        embedding_repository,
+        embedding_client,
     )
 
 
@@ -144,6 +168,16 @@ def get_eligibility_service(
     )
 
 
+def get_candidate_trial_service(
+    synthetic_patient_repository: Annotated[
+        SyntheticPatientRepository, Depends(_get_synthetic_patient_repository)
+    ],
+    study_repository: Annotated[StudyRepository, Depends(_get_study_repository)],
+    embedding_client: Annotated[EmbeddingClient | None, Depends(_get_embedding_client)],
+) -> CandidateTrialService:
+    return CandidateTrialService(synthetic_patient_repository, study_repository, embedding_client)
+
+
 StudyServiceDep = Annotated[StudyService, Depends(get_study_service)]
 FacilityServiceDep = Annotated[FacilityService, Depends(get_facility_service)]
 AuditLogServiceDep = Annotated[AuditLogService, Depends(get_audit_log_service)]
@@ -151,6 +185,7 @@ SyntheticPatientServiceDep = Annotated[
     SyntheticPatientService, Depends(get_synthetic_patient_service)
 ]
 EligibilityServiceDep = Annotated[EligibilityService, Depends(get_eligibility_service)]
+CandidateTrialServiceDep = Annotated[CandidateTrialService, Depends(get_candidate_trial_service)]
 
 
 # --- Request actor (who is writing, for the audit ledger) -------------------------------------

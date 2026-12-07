@@ -6,13 +6,15 @@ real SDK exception types, and the `TrialClinicalAssessment` guardrail all run un
 """
 
 import json
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
 from openai import AsyncOpenAI
 
-from app.clients import LLMClinicalReasoner
-from evals.ctgov_fakes import ScriptedTransport
+from app.clients import EmbeddingClient, LLMClinicalReasoner
+from app.core.embeddings import CRITERIA_EMBEDDING_DIMENSIONS
+from evals.ctgov_fakes import ScriptedTransport, Step
 
 TEST_OPENAI_BASE_URL = "https://openai.test/v1"
 TEST_MODEL = "gpt-test-model"
@@ -143,3 +145,85 @@ MISSING_LVEF_PAYLOAD = assessment_payload(
     ],
     [LVEF_FLAG],
 )
+
+
+# --- Embeddings (US-3.1) ----------------------------------------------------------------------
+
+TEST_EMBEDDING_MODEL = "embedding-test-model"
+# Each keyword owns one axis, so texts sharing more keywords are nearer (cosine distance).
+# (Avoid lab names: "egfr" would also match the eGFR kidney lab on most charts.)
+EMBEDDING_KEYWORDS = ("breast", "her2", "lung", "nsclc", "prostate", "colorectal", "leukemia")
+
+
+def keyword_vector(text: str) -> list[float]:
+    """A deterministic stand-in for a real embedding: one axis per keyword found in `text`.
+
+    The last axis is always set, so no vector is all zeros (cosine distance is undefined there).
+    """
+    lowered = text.lower()
+    vector = [0.0] * CRITERIA_EMBEDDING_DIMENSIONS
+    for axis, keyword in enumerate(EMBEDDING_KEYWORDS):
+        if keyword in lowered:
+            vector[axis] = 1.0
+    vector[-1] = 0.1
+    return vector
+
+
+def embedding_response(vectors: Sequence[Sequence[float]]) -> httpx.Response:
+    """An `/embeddings` 200 reply, one item per vector in order."""
+    return httpx.Response(
+        200,
+        json={
+            "object": "list",
+            "model": TEST_EMBEDDING_MODEL,
+            "data": [
+                {"object": "embedding", "index": index, "embedding": list(vector)}
+                for index, vector in enumerate(vectors)
+            ],
+            "usage": {"prompt_tokens": 0, "total_tokens": 0},
+        },
+    )
+
+
+class EmbeddingTransport:
+    """Answers every `/embeddings` request with `vector_for(text)` per input, unless a scripted
+    failure is queued first. Records every request and the texts it carried."""
+
+    def __init__(
+        self, vector_for: Callable[[str], list[float]] = keyword_vector, *failures: Step
+    ) -> None:
+        self._vector_for = vector_for
+        self._failures = list(failures)
+        self.requests: list[httpx.Request] = []
+
+    @property
+    def inputs(self) -> list[list[str]]:
+        return [json.loads(request.content)["input"] for request in self.requests]
+
+    def fail_next(self, *failures: Step) -> None:
+        self._failures.extend(failures)
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self._failures:
+            failure = self._failures.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        texts = json.loads(request.content)["input"]
+        return embedding_response([self._vector_for(text) for text in texts])
+
+    def as_mock(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handler)
+
+
+def fake_embedding_client(
+    transport: EmbeddingTransport | ScriptedTransport, *, batch_size: int = 16
+) -> EmbeddingClient:
+    client = AsyncOpenAI(
+        api_key="test-key",
+        base_url=TEST_OPENAI_BASE_URL,
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=transport.as_mock()),
+    )
+    return EmbeddingClient(client, model=TEST_EMBEDDING_MODEL, batch_size=batch_size)

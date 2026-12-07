@@ -3,12 +3,8 @@
 The model's reply is parsed straight into `TrialClinicalAssessment`, whose validator applies the
 deterministic clinical-safety guardrail, so no unchecked LLM verdict ever leaves this module.
 
-Retries are the OpenAI SDK's own bounded exponential backoff (`max_retries` on the injected
-`AsyncOpenAI`); anything that still fails is mapped to one of three error codes:
-
-- `OPENAI_UNAVAILABLE`: timeouts, connection errors, 5xx, and transient 429 rate limits.
-- `OPENAI_REQUEST_REJECTED`: non-retryable statuses (auth, bad request, exhausted quota).
-- `OPENAI_INVALID_RESPONSE`: refusals, truncation, or output that fails the schema.
+Failures map to the shared OpenAI taxonomy (`app/clients/openai_errors.py`); here an invalid
+response means a refusal, truncation, or output that fails the schema.
 """
 
 import json
@@ -21,13 +17,12 @@ from openai import (
     APIStatusError,
     AsyncOpenAI,
     ContentFilterFinishReasonError,
-    InternalServerError,
     LengthFinishReasonError,
-    RateLimitError,
 )
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ValidationError
 
+from app.clients.openai_errors import INVALID_RESPONSE, SOURCE_NAME, upstream_failure
 from app.core.config import get_settings
 from app.core.exceptions import ExternalIntegrationError
 from app.schemas.eligibility import (
@@ -44,13 +39,6 @@ from app.schemas.eligibility import (
 )
 
 logger = logging.getLogger(__name__)
-
-SOURCE_NAME = "OpenAI"
-UNAVAILABLE = "OPENAI_UNAVAILABLE"
-REQUEST_REJECTED = "OPENAI_REQUEST_REJECTED"
-INVALID_RESPONSE = "OPENAI_INVALID_RESPONSE"
-# OpenAI also answers 429 when the account is out of credit; retrying that can never succeed.
-_PERMANENT_RATE_LIMIT_CODE = "insufficient_quota"
 
 _SYSTEM_PROMPT = f"""\
 You are a clinical research coordinator screening one patient for one clinical trial.
@@ -172,14 +160,6 @@ class _Coverage(BaseModel):
     unevaluated: int = 0
 
 
-def _classify_status_error(exc: APIStatusError) -> str:
-    if isinstance(exc, InternalServerError):
-        return UNAVAILABLE
-    if isinstance(exc, RateLimitError):
-        return REQUEST_REJECTED if exc.code == _PERMANENT_RATE_LIMIT_CODE else UNAVAILABLE
-    return REQUEST_REJECTED
-
-
 class LLMClinicalReasoner:
     """Judges a patient chart against a trial's criteria, clause by clause, via OpenAI."""
 
@@ -284,16 +264,8 @@ class LLMClinicalReasoner:
                 response_format=TrialClinicalAssessment,
                 temperature=0,
             )
-        except APIConnectionError as exc:  # includes APITimeoutError
-            raise ExternalIntegrationError(
-                f"{SOURCE_NAME} was unreachable or timed out.", error_code=UNAVAILABLE
-            ) from exc
-        except APIStatusError as exc:
-            error_code = _classify_status_error(exc)
-            outcome = "was unavailable" if error_code == UNAVAILABLE else "rejected the request"
-            raise ExternalIntegrationError(
-                f"{SOURCE_NAME} {outcome} (HTTP {exc.status_code}).", error_code=error_code
-            ) from exc
+        except (APIConnectionError, APIStatusError) as exc:
+            raise upstream_failure(exc) from exc
         except (
             ValidationError,
             APIResponseValidationError,

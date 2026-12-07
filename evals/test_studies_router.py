@@ -11,9 +11,9 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import _get_clinical_trials_client
+from app.core.dependencies import _get_clinical_trials_client, _get_embedding_client
 from app.core.middleware import REQUEST_ID_HEADER
-from app.models import Study
+from app.models import Study, StudyCriteriaEmbedding
 from evals.ctgov_fakes import (
     ScriptedTransport,
     SleepSpy,
@@ -23,6 +23,7 @@ from evals.ctgov_fakes import (
     fake_ctgov_client,
 )
 from evals.helpers import ApiClientFactory, assert_problem, audit_actors, count_rows
+from evals.openai_fakes import EmbeddingTransport, fake_embedding_client
 
 
 def _sample_page() -> httpx.Response:
@@ -82,6 +83,9 @@ async def test_ingest_returns_summary_and_audits_as_default_actor(
         "created": 2,
         "updated": 0,
         "nct_ids": ["NCT09990001", "NCT09990002"],
+        # No OpenAI under test: ingestion succeeds and both trials wait for a refresh.
+        "embedded": 0,
+        "embedding_pending": 2,
     }
     assert set(await audit_actors(db_session)) == {("system", "INGESTION_SERVICE")}
 
@@ -238,3 +242,45 @@ async def test_get_study_rejects_malformed_nct_id_as_invalid_input(
     response = await api.get(f"/api/v1/studies/{nct_id}")
 
     assert_problem(response, 422, "REQUEST_VALIDATION_ERROR")
+
+
+# --- POST /embeddings/refresh (US-3.1) --------------------------------------------------------
+
+REFRESH_URL = "/api/v1/studies/embeddings/refresh"
+
+
+async def test_refresh_embeds_trials_left_pending_by_ingestion(
+    api_client: ApiClientFactory, upstream: ScriptedTransport
+) -> None:
+    upstream.enqueue(_sample_page())
+    transport = EmbeddingTransport()
+    ctgov = {_get_clinical_trials_client: lambda: fake_ctgov_client(upstream, SleepSpy())}
+
+    async with api_client(ctgov) as api:
+        ingested = await _ingest(api)  # no OpenAI configured: both trials pending
+    embedder = {_get_embedding_client: lambda: fake_embedding_client(transport)}
+    async with api_client(ctgov | embedder) as api:
+        refreshed = await api.post(REFRESH_URL, json={"limit": 5})
+
+    assert ingested.json()["embedding_pending"] == 2
+    assert refreshed.status_code == 200
+    assert refreshed.json() == {"examined": 2, "refreshed": 2, "pending": 0}
+
+
+async def test_refresh_without_openai_is_502_and_writes_nothing(
+    api: httpx.AsyncClient, upstream: ScriptedTransport, db_session: AsyncSession
+) -> None:
+    upstream.enqueue(_sample_page())
+    await _ingest(api)
+
+    response = await api.post(REFRESH_URL, json={})
+
+    assert_problem(response, 502, "OPENAI_UNAVAILABLE")
+    assert await count_rows(db_session, StudyCriteriaEmbedding) == 0
+
+
+@pytest.mark.parametrize("limit", [0, 201])
+async def test_refresh_rejects_out_of_range_limit(api: httpx.AsyncClient, limit: int) -> None:
+    response = await api.post(REFRESH_URL, json={"limit": limit})
+
+    assert response.status_code == 422

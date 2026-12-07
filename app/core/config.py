@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # Empty by default so tests and non-LLM endpoints run without credentials.
     OPENAI_API_KEY: SecretStr = SecretStr("")
     OPENAI_ELIGIBILITY_MODEL: str = "gpt-4o-mini"
+    # Trial criteria and patient queries must share one model: distances across models are
+    # meaningless, so a change here re-embeds every trial on the next refresh.
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     # Per attempt. Long trials need a long answer: a 31-item follow-up took ~40 s with
     # gpt-4o-mini and timed out at 30 s. Worst case per call is this x (1 + OPENAI_MAX_RETRIES).
     OPENAI_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0)

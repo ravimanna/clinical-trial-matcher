@@ -9,8 +9,17 @@ this package MUST be imported here, otherwise autogenerate silently omits its ta
 from app.models.audit_log import AuditLog
 from app.models.facility import Facility
 from app.models.study import Study
+from app.models.study_criteria_embedding import StudyCriteriaEmbedding
 from app.models.study_facility import StudyFacility
 from app.models.synthetic_patient import SyntheticPatient
 from app.models.trial_match import TrialMatch
 
-__all__ = ["AuditLog", "Facility", "Study", "StudyFacility", "SyntheticPatient", "TrialMatch"]
+__all__ = [
+    "AuditLog",
+    "Facility",
+    "Study",
+    "StudyCriteriaEmbedding",
+    "StudyFacility",
+    "SyntheticPatient",
+    "TrialMatch",
+]

@@ -117,7 +117,7 @@ async def test_criteria_embedding_is_a_pgvector_column(db_session: AsyncSession)
     result = await db_session.execute(
         text(
             "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
-            "WHERE attrelid = 'studies'::regclass AND attname = 'criteria_embedding'"
+            "WHERE attrelid = 'study_criteria_embeddings'::regclass AND attname = 'embedding'"
         )
     )
 

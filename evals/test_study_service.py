@@ -7,18 +7,19 @@ import logging
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ExternalIntegrationError, ResourceNotFoundError
-from app.models import AuditLog, Facility, Study, StudyFacility
+from app.models import AuditLog, Facility, Study, StudyCriteriaEmbedding, StudyFacility
 from app.repositories import (
     AuditLogRepository,
     FacilityRepository,
+    StudyCriteriaEmbeddingRepository,
     StudyRepository,
     verify_entry,
 )
-from app.schemas import StudyIngestRequest, StudyIngestResponse
+from app.schemas import StudyEmbeddingRefreshRequest, StudyIngestRequest, StudyIngestResponse
 from app.schemas.actor_context import ActorContext
 from app.services import StudyService
 from evals.ctgov_fakes import (
@@ -30,6 +31,12 @@ from evals.ctgov_fakes import (
     fake_ctgov_client,
 )
 from evals.helpers import count_rows
+from evals.openai_fakes import (
+    TEST_EMBEDDING_MODEL,
+    EmbeddingTransport,
+    fake_embedding_client,
+    openai_error_response,
+)
 
 SHARED_HOSPITAL = ctgov_location("Synthetic General Hospital", status="RECRUITING")
 SHARED_HOSPITAL_VARIANT = ctgov_location("  SYNTHETIC general hospital", "BOSTON")
@@ -43,12 +50,19 @@ def _two_studies_sharing_a_hospital() -> httpx.Response:
     )
 
 
-def _service(session: AsyncSession, transport: ScriptedTransport) -> StudyService:
+def _service(
+    session: AsyncSession,
+    transport: ScriptedTransport,
+    embeddings: EmbeddingTransport | None = None,
+) -> StudyService:
+    """Without `embeddings`, OpenAI is not configured (ingestion still runs, trials unranked)."""
     return StudyService(
         fake_ctgov_client(transport, SleepSpy()),
         StudyRepository(session),
         FacilityRepository(session),
         AuditLogRepository(session),
+        StudyCriteriaEmbeddingRepository(session),
+        fake_embedding_client(embeddings) if embeddings is not None else None,
     )
 
 
@@ -198,3 +212,150 @@ async def test_ingest_emits_structured_summary_log(
         0,
     )
     assert fields["studies_latency_ms"] >= 0
+
+
+# --- Searchable representation (US-3.1) -------------------------------------------------------
+
+CHANGED_CRITERIA = "Inclusion Criteria:\n* ECOG 0-2\n* HER2-positive"
+
+
+def _page(*, changed: bool = False) -> httpx.Response:
+    """Two studies; with `changed`, the second one's criteria text differs."""
+    second = (
+        ctgov_study("NCT09990002", eligibilityCriteria=CHANGED_CRITERIA)
+        if changed
+        else ctgov_study("NCT09990002")
+    )
+    return ctgov_page(ctgov_study("NCT09990001"), second)
+
+
+async def _stored_embeddings(session: AsyncSession) -> dict[str, tuple[str, str]]:
+    """NCT ID -> (source_sha256, model) for every stored vector."""
+    rows = await session.execute(
+        select(
+            Study.nct_id,
+            StudyCriteriaEmbedding.source_sha256,
+            StudyCriteriaEmbedding.embedding_model,
+        ).join(StudyCriteriaEmbedding, StudyCriteriaEmbedding.study_id == Study.id)
+    )
+    return {row.nct_id: (row.source_sha256, row.embedding_model) for row in rows}
+
+
+async def test_ingest_embeds_new_trials(db_session: AsyncSession) -> None:
+    embeddings = EmbeddingTransport()
+
+    summary = await _ingest(_service(db_session, ScriptedTransport(_page()), embeddings))
+
+    assert (summary.embedded, summary.embedding_pending) == (2, 0)
+    stored = await _stored_embeddings(db_session)
+    assert set(stored) == {"NCT09990001", "NCT09990002"}
+    assert {model for _, model in stored.values()} == {TEST_EMBEDDING_MODEL}
+    assert len(embeddings.requests) == 1  # one batched call for the page
+
+
+async def test_unchanged_criteria_are_not_re_embedded(db_session: AsyncSession) -> None:
+    embeddings = EmbeddingTransport()
+    service = _service(db_session, ScriptedTransport(_page(), _page(changed=True)), embeddings)
+    await _ingest(service)
+    before = await _stored_embeddings(db_session)
+
+    summary = await _ingest(service)
+
+    assert (summary.embedded, summary.embedding_pending) == (1, 0)
+    [_, second_call] = embeddings.inputs
+    assert len(second_call) == 1 and CHANGED_CRITERIA in second_call[0]
+    after = await _stored_embeddings(db_session)
+    assert after["NCT09990001"] == before["NCT09990001"]
+    assert after["NCT09990002"] != before["NCT09990002"]
+
+
+async def test_embedding_outage_still_ingests_and_leaves_trial_unranked(
+    db_session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="app.services.study_service")
+    embeddings = EmbeddingTransport()
+    embeddings.fail_next(openai_error_response(503, "server_error", "down"))
+
+    summary = await _ingest(_service(db_session, ScriptedTransport(_page()), embeddings))
+
+    assert (summary.fetched, summary.embedded, summary.embedding_pending) == (2, 0, 2)
+    assert await count_rows(db_session, Study) == 2
+    assert await count_rows(db_session, AuditLog) == 2
+    assert await _stored_embeddings(db_session) == {}
+    [record] = [r for r in caplog.records if r.message == "study_embeddings.deferred"]
+    assert record.__dict__["embeddings_error_code"] == "OPENAI_UNAVAILABLE"
+
+
+async def test_changed_criteria_with_failed_refresh_drops_the_stale_vector(
+    db_session: AsyncSession,
+) -> None:
+    embeddings = EmbeddingTransport()
+    service = _service(db_session, ScriptedTransport(_page(), _page(changed=True)), embeddings)
+    await _ingest(service)
+    embeddings.fail_next(openai_error_response(503, "server_error", "down"))
+
+    summary = await _ingest(service)
+
+    assert (summary.embedded, summary.embedding_pending) == (0, 1)
+    # The changed trial is unranked rather than ranked by text it no longer has; the
+    # unchanged one keeps its vector.
+    assert set(await _stored_embeddings(db_session)) == {"NCT09990001"}
+
+
+async def test_refresh_embeds_pending_trials_up_to_the_limit(db_session: AsyncSession) -> None:
+    await _ingest(_service(db_session, ScriptedTransport(_page())))  # no OpenAI: both pending
+    embeddings = EmbeddingTransport()
+    service = _service(db_session, ScriptedTransport(), embeddings)
+    request = StudyEmbeddingRefreshRequest(limit=1)
+
+    results = [await service.refresh_criteria_embeddings(request) for _ in range(3)]
+
+    assert [(r.examined, r.refreshed, r.pending) for r in results] == [
+        (2, 1, 1),
+        (2, 1, 0),
+        (2, 0, 0),
+    ]
+    assert len(embeddings.requests) == 2  # nothing left to embed on the third call
+    assert set(await _stored_embeddings(db_session)) == {"NCT09990001", "NCT09990002"}
+
+
+async def test_refresh_re_embeds_when_the_configured_model_changes(
+    db_session: AsyncSession,
+) -> None:
+    await _ingest(_service(db_session, ScriptedTransport(_page()), EmbeddingTransport()))
+    await db_session.execute(update(StudyCriteriaEmbedding).values(embedding_model="retired-model"))
+
+    result = await _service(
+        db_session, ScriptedTransport(), EmbeddingTransport()
+    ).refresh_criteria_embeddings(StudyEmbeddingRefreshRequest())
+
+    assert (result.refreshed, result.pending) == (2, 0)
+
+
+@pytest.mark.parametrize("configured", [True, False], ids=["provider-down", "not-configured"])
+async def test_refresh_failure_is_reported_and_writes_nothing(
+    db_session: AsyncSession, configured: bool
+) -> None:
+    await _ingest(_service(db_session, ScriptedTransport(_page())))
+    embeddings = EmbeddingTransport()
+    embeddings.fail_next(openai_error_response(503, "server_error", "down"))
+    service = _service(db_session, ScriptedTransport(), embeddings if configured else None)
+
+    with pytest.raises(ExternalIntegrationError) as caught:
+        await service.refresh_criteria_embeddings(StudyEmbeddingRefreshRequest())
+
+    assert caught.value.error_code == "OPENAI_UNAVAILABLE"
+    assert await _stored_embeddings(db_session) == {}
+
+
+async def test_embedding_write_does_not_change_last_synced_at(db_session: AsyncSession) -> None:
+    await _ingest(_service(db_session, ScriptedTransport(_page())))
+    synced = dict((await db_session.execute(select(Study.nct_id, Study.last_synced_at))).all())
+
+    await _service(
+        db_session, ScriptedTransport(), EmbeddingTransport()
+    ).refresh_criteria_embeddings(StudyEmbeddingRefreshRequest())
+
+    db_session.expire_all()
+    after = dict((await db_session.execute(select(Study.nct_id, Study.last_synced_at))).all())
+    assert after == synced

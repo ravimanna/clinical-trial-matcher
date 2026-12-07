@@ -51,9 +51,9 @@ def _with_parent_keys(
     Natural keys and title are exposed; the patient's `updated_at` and study's `last_synced_at`
     feed `is_stale`.
 
-    raiseload=True on every other parent column (clinical JSONB arrays, the 1536-float criteria
-    embedding) and relationship (Study's lazy="selectin" sites) means a page never loads them,
-    and any accidental access fails instead.
+    raiseload=True on every other parent column (clinical JSONB arrays, criteria text) and
+    relationship (Study's lazy="selectin" sites) means a page never loads them, and any
+    accidental access fails instead.
     """
     return (
         stmt.join(TrialMatch.synthetic_patient)

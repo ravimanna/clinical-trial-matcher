@@ -25,6 +25,7 @@ from app.models import AuditLog, TrialMatch
 from app.repositories import (
     AuditLogRepository,
     FacilityRepository,
+    StudyCriteriaEmbeddingRepository,
     StudyRepository,
     SyntheticPatientRepository,
     TrialMatchRepository,
@@ -596,6 +597,8 @@ async def _ingest_audited(session: AsyncSession, study: dict[str, Any]) -> None:
         StudyRepository(session),
         FacilityRepository(session),
         AuditLogRepository(session),
+        StudyCriteriaEmbeddingRepository(session),
+        None,
     ).ingest_studies(
         StudyIngestRequest(), ActorContext(actor_id="system", actor_role="INGESTION_SERVICE")
     )

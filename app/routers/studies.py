@@ -1,4 +1,5 @@
-"""Study ingestion and catalog endpoints (US-1.2, US-1.4, US-1.5): HTTP transport only."""
+"""Study ingestion, catalog and searchable-representation endpoints (US-1.2, US-1.4, US-1.5,
+US-3.1): HTTP transport only."""
 
 from fastapi import APIRouter
 
@@ -8,6 +9,8 @@ from app.routers.params import NctIdPath
 from app.schemas.study import (
     PaginatedStudiesResponse,
     StudyDetailRead,
+    StudyEmbeddingRefreshRequest,
+    StudyEmbeddingRefreshResult,
     StudyIngestRequest,
     StudyIngestResponse,
 )
@@ -23,6 +26,20 @@ async def ingest_studies(
     actor: IngestionActorContextDep,
 ) -> StudyIngestResponse:
     return await service.ingest_studies(request, actor)
+
+
+@router.post(
+    "/embeddings/refresh",
+    response_model=StudyEmbeddingRefreshResult,
+    description=(
+        "Create or refresh the searchable representation of up to `limit` trials whose one is "
+        "missing or out of date (e.g. after an outage during ingestion). Safe to repeat."
+    ),
+)
+async def refresh_study_embeddings(
+    request: StudyEmbeddingRefreshRequest, service: StudyServiceDep
+) -> StudyEmbeddingRefreshResult:
+    return await service.refresh_criteria_embeddings(request)
 
 
 @router.get("", response_model=PaginatedStudiesResponse)

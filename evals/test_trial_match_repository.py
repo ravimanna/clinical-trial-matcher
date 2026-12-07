@@ -161,7 +161,7 @@ async def test_list_never_loads_bulky_columns_or_parent_collections(
         lambda: match.evaluated_criteria,
         lambda: match.evaluated_criteria_raw,
         lambda: match.synthetic_patient.lab_results,
-        lambda: match.study.criteria_embedding,
+        lambda: match.study.eligibility_criteria_raw,
         lambda: match.study.study_facilities,
     ):
         with pytest.raises(InvalidRequestError):

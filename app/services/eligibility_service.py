@@ -15,9 +15,8 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from app.clients.llm_clinical_reasoner import SOURCE_NAME as LLM_SOURCE_NAME
-from app.clients.llm_clinical_reasoner import UNAVAILABLE as LLM_UNAVAILABLE
 from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
+from app.clients.openai_errors import not_configured as openai_not_configured
 from app.core.audit_events import (
     AUDIT_ACTION_MATCH_EVALUATED,
     AUDIT_ACTION_PATIENT_SEEDED,
@@ -27,7 +26,7 @@ from app.core.audit_events import (
     AUDIT_ENTITY_TRIAL_MATCH,
 )
 from app.core.clock import utc_now
-from app.core.exceptions import ExternalIntegrationError, ResourceNotFoundError
+from app.core.exceptions import ResourceNotFoundError
 from app.domain.eligibility_criteria import split_eligibility_criteria
 from app.domain.eligibility_prefilter import evaluate_prefilter
 from app.domain.eligibility_verdict import (
@@ -322,8 +321,5 @@ class EligibilityService:
 
     def _require_reasoner(self) -> LLMClinicalReasoner:
         if self._reasoner is None:
-            raise ExternalIntegrationError(
-                f"{LLM_SOURCE_NAME} is not configured (OPENAI_API_KEY is unset).",
-                error_code=LLM_UNAVAILABLE,
-            )
+            raise openai_not_configured()
         return self._reasoner

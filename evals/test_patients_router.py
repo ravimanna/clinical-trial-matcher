@@ -8,6 +8,7 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.dependencies import _get_embedding_client
 from app.models import AuditLog, SyntheticPatient
 from evals.helpers import (
     CORE_SCENARIOS_FIXTURE,
@@ -15,7 +16,9 @@ from evals.helpers import (
     assert_problem,
     audit_actors,
     count_rows,
+    seed_eligibility_fixtures,
 )
+from evals.openai_fakes import EmbeddingTransport, fake_embedding_client
 
 PATIENTS_URL = "/api/v1/patients"
 SEED_URL = f"{PATIENTS_URL}/seed"
@@ -260,3 +263,50 @@ async def test_get_patient_rejects_oversized_id(api: httpx.AsyncClient) -> None:
     response = await api.get(f"{PATIENTS_URL}/SYNTH-PT-{'9' * 60}")
 
     assert_problem(response, 422, "REQUEST_VALIDATION_ERROR")
+
+
+# --- GET /{patient_id}/candidate-trials (US-3.1) ----------------------------------------------
+
+
+async def test_candidate_trials_lists_hard_rule_candidates_with_the_total(
+    api_client: ApiClientFactory, db_session: AsyncSession
+) -> None:
+    await seed_eligibility_fixtures(db_session)  # female-only and all-comers trials, no vectors
+    transport = EmbeddingTransport()
+    overrides = {_get_embedding_client: lambda: fake_embedding_client(transport)}
+
+    async with api_client(overrides) as api:
+        female = await api.get(f"{PATIENTS_URL}/SYNTH-PT-001/candidate-trials", params={"limit": 1})
+        male = await api.get(f"{PATIENTS_URL}/SYNTH-PT-006/candidate-trials")
+
+    body = female.json()
+    assert female.status_code == 200
+    assert (body["total"], body["limit"], body["offset"], len(body["items"])) == (2, 1, 0, 1)
+    assert (body["ranking_applied"], body["ranked_total"]) == (True, 0)
+    assert body["items"][0]["is_ranked"] is False
+    # SYNTH-PT-006 is male: the female-only trial is excluded by a hard rule.
+    assert [item["nct_id"] for item in male.json()["items"]] == ["NCT09990002"]
+
+
+async def test_candidate_trials_without_openai_are_listed_unranked(
+    api: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+
+    response = await api.get(f"{PATIENTS_URL}/SYNTH-PT-001/candidate-trials")
+
+    body = response.json()
+    assert response.status_code == 200
+    assert (body["total"], body["ranking_applied"]) == (2, False)
+
+
+async def test_candidate_trials_for_unknown_patient_is_404(api: httpx.AsyncClient) -> None:
+    response = await api.get(f"{PATIENTS_URL}/SYNTH-PT-999/candidate-trials")
+
+    assert_problem(response, 404, "RESOURCE_NOT_FOUND")
+
+
+async def test_candidate_trials_rejects_out_of_range_paging(api: httpx.AsyncClient) -> None:
+    response = await api.get(f"{PATIENTS_URL}/SYNTH-PT-001/candidate-trials", params={"limit": 0})
+
+    assert response.status_code == 422

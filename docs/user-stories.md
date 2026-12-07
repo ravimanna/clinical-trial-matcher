@@ -2,8 +2,8 @@
 The **Bi-Directional Clinical Trial Eligibility & Site Matching Agent** automates clinical trial pre-screening and hospital site matching using 100% public **ClinicalTrials.gov v2 REST API** data and **synthetic FHIR-aligned patient profiles**. It holds no patient PHI or PII; the only personal data is the public professional contact details (name, email) that the registry publishes for trial sites.
 
 It supports two core healthcare workflows:
-1. **Point-of-Care Matching (`Patient → Top K Trials`):** Helps clinicians and coordinators match an individual patient to eligible trials and nearby treatment centers.
-2. **Sponsor Cohort Screening (`Trial NCT ID → Ranked Patient Cohort`):** Helps clinical trial recruiters screen a synthetic EHR patient registry to fill study enrollment targets.
+1. **Point-of-Care Matching (`Patient → Top K Trials`):** Helps clinicians and coordinators find the trials most relevant to one patient, evaluate the top candidates, and see the nearest recruiting sites (US-3.4).
+2. **Sponsor Cohort Screening (`Trial NCT ID → Ranked Patient Cohort`):** Helps clinical trial recruiters screen a synthetic EHR patient registry to fill study enrollment targets (US-3.3).
 
 All AI recommendations produce clause-level protocol citations, flag missing pre-screen labs, pause at a mandatory **Human-in-the-Loop (HITL)** approval gate, and record every action in an append-only **21 CFR Part 11-inspired SHA-256 audit ledger**.
 
@@ -151,7 +151,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * The misleading "conservative" comment on age flooring is left as is; this story documents the real rule (deliberately permissive).
 
 * **US-1.2: Keep the Local Trial Catalog in Step With the Registry**
-  * **Status:** Implemented · **Depends on:** US-1.1, US-1.3, US-1.5
+  * **Status:** Implemented · 3 open decisions · **Depends on:** US-1.1, US-1.3, US-1.5
   * **As a** Clinical Data Operations Engineer,
   * **I want to** trigger an ingestion that creates new trials and refreshes existing ones in place,
   * **So that** re-running it updates statuses and eligibility criteria without ever duplicating a trial.
@@ -165,7 +165,20 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Fetch before write.** `StudyService.ingest_studies()` fetches the whole page before writing anything, in the request's one transaction, so an outage leaves the database untouched. *Verified by* `test_upstream_outage_writes_nothing`, `test_upstream_outage_returns_502_problem_details_and_writes_nothing`.
     * **Idempotent upsert.** `StudyRepository.upsert_study()` keys on `nct_id` and overwrites every registry field. `last_synced_at` comes from the application clock, so trials synced in one batch keep distinct times. *Verified by* `test_upsert_inserts_new_study_with_site_links`, `test_reupsert_updates_in_place_without_duplicating`, `test_reingestion_counts_created_versus_updated`.
     * **Logs.** `studies.ingested` carries counts and latency only. *Verified by* `test_ingest_emits_structured_summary_log`.
-    * **Where:** `Study` (`app/models/study.py`; its criteria embedding stays empty until US-3.1), `StudyRepository`, `StudyService`, `app/routers/studies.py`.
+    * **Where:** `Study` (`app/models/study.py`), `StudyRepository`, `StudyService`, `app/routers/studies.py`. Ingestion also refreshes each trial's searchable representation (US-3.1).
+  * **Open Decisions:**
+    1. **Nothing keeps the catalog in sync with the registry.** Every decision runs on the local copy (hard rules, AI evaluation, ranking, nearest sites), but a trial is only updated when a manual ingestion happens to fetch it again. Ingestion is search-driven: it fetches one page (at most 50) and filters on `RECRUITING` by default. So:
+       * A trial that stops recruiting is never fetched again. It stays `RECRUITING` locally, keeps passing the hard rules and appearing as a candidate, and its matches never turn stale.
+       * A trial that is still recruiting but falls outside the searches run (past the first page, or a condition nobody searches any more) keeps outdated eligibility criteria. New evaluations judge patients against the old text, and ranking uses an embedding of it.
+       * Site recruitment status, contacts, and added or removed sites go stale the same way. A navigator could be pointed at a site that stopped enrolling, or never see a new one nearby (US-3.2).
+
+       *Proposed:*
+       * A scheduled sync, nightly to match how often the registry updates, that re-fetches every catalog trial by NCT ID with no status filter, so status, criteria, age/sex limits and sites all go through the existing audited upsert. Fetching only trials updated since the last sync needs confirming against the v2 API first, including whether site-level changes move a trial's last-update date.
+       * A just-in-time re-fetch, by NCT ID, of the trials about to be decided on, both before AI evaluation (US-2.4, US-3.4) and before nearest sites are shown (US-3.2).
+       * A freshness warning when a trial's `last_synced_at` is older than a threshold.
+       * Accepted even then: the registry itself can lag a site that has stopped enrolling, which is one reason every result awaits clinician sign-off (US-4.2).
+    2. **Registry corrections to hospital master data are never applied.** Facility records only fill missing fields (US-1.3), so a corrected address or coordinates upstream never replaces the stored value, and distances use the old one. *Proposed:* decide which fields an upstream correction may overwrite, and audit when it does.
+    3. **Automatic sync would mark every match stale every night.** Any re-sync moves `last_synced_at`, which is all staleness looks at (the open item in US-2.4), even when only a site changed, which does not affect eligibility. *Proposed:* before turning on scheduled sync, base staleness on the trial facts and the criteria fingerprint the match recorded, not on the sync time.
 
 * **US-1.3: One Record per Physical Hospital**
   * **Status:** Implemented · **Depends on:** US-1.1
@@ -383,7 +396,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **[Compliance]** Every saved result, whether from AI reasoning or the hard rules alone, identifies the exact version of the patient's chart and of the trial record it was based on, by reference to those versions in the audit ledger, with fingerprints that prove each reference is the right one. Neither is copied into the result or its audit entry.
     * **Given** a saved result, **when** a reviewer opens it, **then** they see the requirements, the patient chart and the trial facts (status, age limits, sex) exactly as the evaluation used them, not as they are today; whether each of those records passes its integrity check; and whether the trial's criteria, the trial facts or the patient's chart have changed since.
     * **Given** saved results, **when** I list them, **then** I can filter by patient, trial and verdict, page through them, and see the verdict, missing-workup flags, staleness, review state and evaluation time without the full clause detail.
-    * **Out of scope:** matching one patient across many trials (Phase 3, US-3.1/US-3.2) and one trial across many patients (US-3.3).
+    * **Out of scope:** matching one patient across many trials (US-3.4) and one trial across many patients (US-3.3).
   * **Implementation & Guardrails:**
     * **Endpoints:** `POST /api/v1/eligibility/evaluate` (`patient_id`, `nct_id`, `force_llm`) → `TrialMatchRead`, and `GET /api/v1/eligibility/matches` → paged summaries filtered by patient, trial and verdict. Unknown patient or trial → `404`; malformed ID (request or filter) or missing `X-Actor-ID` → `422`; AI provider failure or no API key → `502` with the US-2.3 codes. Audited as `MATCH_EVALUATED`. *Verified by* `test_evaluate_returns_match_and_audits_actor_with_default_coordinator_role`, `test_list_filters_matches`, `test_list_pages_deterministically_and_omits_clause_detail`, `test_unknown_patient_or_study_is_404`, `test_malformed_request_is_422`, `test_list_rejects_invalid_filters`.
     * **Attribution.** `ClinicalActorContextDep` requires `X-Actor-ID` (no `system` fallback) and defaults the role to `COORDINATOR`. Ingestion and seeding keep their unattended defaults. Real authentication will replace the headers. *Verified by* `test_evaluate_without_actor_id_is_422_and_writes_nothing`, `test_evaluate_records_actor_headers`.
@@ -413,37 +426,99 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 
 ---
 
-## Phase 3 (Week 3): Two-Stage Hybrid RAG (`pgvector`), Geospatial Site Ranking & Cohort Screening
-*Focus: Combining deterministic SQL filters with vector similarity, Haversine distance ranking, and reverse Trial-to-Patient screening.*
+## Phase 3 (Week 3): Hybrid Trial Retrieval, Site Distance & Cohort Screening *(Planned)*
+*Focus: Find the trials most relevant to a patient and the patients most relevant to a trial, without ever letting a ranking, a filter or a missing value silently exclude anyone the hard rules would admit.*
 
-* **US-3.1: Two-Stage Hybrid Protocol Retrieval (`SQL + pgvector`)**
-  * **As an** AI Platform Engineer,
-  * **I want** eligibility criteria embedded into `pgvector` during ingestion and queried after deterministic SQL demographic filtering,
-  * **So that** impossible matches are eliminated instantly while clinically relevant studies rank at the top.
+* **US-3.1: Rank a Patient's Candidate Trials by Clinical Relevance**
+  * **Status:** Implemented · 1 open decision · **Depends on:** US-1.2, US-2.2 · **Enabler**
+  * **As a** Platform Engineer,
+  * **I want** each trial's eligibility criteria turned into a searchable representation that stays current with the registry, and a two-step search that first applies the hard rules and then ranks what remains by similarity to the patient's chart,
+  * **So that** point-of-care matching (US-3.4) spends AI reasoning on the most relevant trials first, without the speed-up ever deciding who is eligible.
   * **Acceptance Criteria:**
-    * Stage 1 excludes trials where `overall_status != "RECRUITING"`, `sex` is neither `"ALL"` nor `patient.sex`, `min_age_years > patient.age_years`, or `max_age_years < patient.age_years`.
-    * Stage 2 ranks surviving studies via `pgvector` cosine distance, falling back gracefully to `last_synced_at DESC` ordering when `criteria_embedding` is `NULL`.
-  * **Implementation & Guardrails (planned):**
-    * **SQL stage 1 is only a speed-up.** `evaluate_prefilter` (US-2.2) stays the authority on hard rules. A parity test runs the SQL filter and `evaluate_prefilter` over the synthetic cohort and asserts SQL never excludes a pair the Python check passes, so the rule is not quietly expressed twice.
+    * **Given** a trial is ingested, or re-ingested with changed criteria text, **then** its searchable representation is created or refreshed; **given** the text is unchanged, **then** it is not recomputed.
+    * **Given** the representation cannot be created (provider unavailable or not configured), **then** ingestion still succeeds and the trial is left unranked until a later refresh.
+    * **[Safety]** The first step only removes trials that the hard rules (US-2.2) exclude on recorded facts. It never removes a trial the hard rules would admit, including when the patient's age or sex is not recorded.
+    * **[Safety]** Ranking orders candidates and never excludes or judges them: every response reports how many trials passed the hard rules, so a trial beyond the requested number is visibly "not yet evaluated", never implied ineligible.
+    * **[Safety]** Trials without a searchable representation are still returned, after the ranked ones and flagged as unranked, so they are never silently pushed out of view.
+    * **[Privacy]** Only the clinical facts already allowed for AI reasoning (US-2.3) are used to represent the patient; location and identifiers other than the synthetic patient ID are never sent to the provider.
+  * **Implementation & Guardrails:**
+    * **Endpoints:** `GET /api/v1/patients/{patient_id}/candidate-trials` returns a page of candidates with `total` (trials that passed the hard rules), `ranked_total` and `ranking_applied`; an unknown patient is `404`. `POST /api/v1/studies/embeddings/refresh` embeds up to `limit` missing or out-of-date trials, and a provider failure there is `502` with the US-2.3 codes. Ingestion reports `embedded` / `embedding_pending`. *Verified by* `test_candidate_trials_lists_hard_rule_candidates_with_the_total`, `test_candidate_trials_for_unknown_patient_is_404`, `test_refresh_embeds_trials_left_pending_by_ingestion`, `test_refresh_without_openai_is_502_and_writes_nothing`.
+    * **The SQL step is only a speed-up.** `StudyRepository.find_retrieval_candidates()` applies looser conditions than the rules: a status substring match, age bounds only when the age is recorded, and no sex filter. `select_candidate_trials()` (`app/domain/candidate_trials.py`) then runs `evaluate_prefilter()` on every row and drops only trials with a recorded exclusion. *Verified by* `test_sql_prefilter_never_excludes_a_pair_the_domain_rules_pass` (parity over the core scenarios plus a missing-age and a missing-sex patient, against messy status and sex spellings; seen to fail with a missing age treated as 0 and with an exact status match), `test_missing_age_or_sex_keeps_restricted_trials_and_reports_the_gap`, `test_only_recorded_hard_rule_exclusions_remove_a_trial`.
+    * **Ranking orders, never hides.** Ranked trials come first, nearest first. Unranked trials follow, most recently synced first, and are flagged. *Verified by* `test_unembedded_trials_are_returned_unranked_after_ranked_ones`, `test_candidate_total_counts_every_trial_that_passed_the_hard_rules`, `test_ranked_trials_come_first_nearest_first_then_unranked_newest_first`.
+    * **Ranking is optional; the list is not.** When the patient query cannot be embedded, every candidate is listed unranked with `ranking_applied=false`. *Verified by* `test_query_embedding_failure_returns_every_candidate_unranked`, `test_without_openai_configured_candidates_are_listed_unranked`.
+    * **Kept current.** `StudyCriteriaEmbedding` (`app/models/study_criteria_embedding.py`) stores each vector with the SHA-256 of the exact text embedded and the model, so a trial is re-embedded only when its text or the configured model changes. When a refresh fails during ingestion, the trial's out-of-date vector is deleted and ingestion still succeeds. *Verified by* `test_ingest_embeds_new_trials`, `test_unchanged_criteria_are_not_re_embedded`, `test_embedding_outage_still_ingests_and_leaves_trial_unranked`, `test_changed_criteria_with_failed_refresh_drops_the_stale_vector` (seen to fail with the delete removed), `test_refresh_re_embeds_when_the_configured_model_changes`.
+    * **Privacy.** `patient_query_text()` is built from `PatientClinicalContext`, which has no location fields, and omits the patient ID. *Verified by* `test_patient_query_text_carries_no_location_or_identifier`, `test_query_sent_to_the_provider_has_no_location_or_identifier`.
+    * **Upstream failures** use the shared OpenAI taxonomy (`app/clients/openai_errors.py`). `EmbeddingClient` (`app/clients/embedding_client.py`) also treats vectors that do not match the request in count or dimension as `OPENAI_INVALID_RESPONSE`. *Verified by* `test_upstream_failures_map_to_external_integration_error`.
+    * **Accepted limitations.**
+      * Similarity reflects wording, not eligibility, so a relevant trial with unusual phrasing can rank low; the candidate total and paging are the mitigation.
+      * Trial text beyond 24,000 characters is not embedded. This can lower a trial's rank but never removes it.
+      * There is no vector index, and paging happens in Python over the full candidate set. Both are fine at catalog scale; add an HNSW index and SQL paging when the catalog grows.
+  * **Open Decisions:**
+    1. **Who calls the refresh?** Today nobody does automatically: an operator must notice `embedding_pending` in an ingest response, or remember to refresh after setting `OPENAI_API_KEY` or changing `OPENAI_EMBEDDING_MODEL`. Until then, the affected trials are listed but unranked. That is safe, but ranking quietly degrades, and a trial that is only ever ingested during outages is never retried. Re-ingesting re-embeds only the trials on the page fetched. *Proposed:* run the refresh on a schedule, since it is idempotent and makes no OpenAI call when nothing is pending, and log a warning when `pending` stays above zero across consecutive runs.
+  * **Decisions** (2026-12-06):
+    * Embeddings are computed during ingestion, after the upsert and in the same request, in one batched call. An outage leaves the trial unranked, and `POST /studies/embeddings/refresh` covers existing and failed trials. This was the proposal in Open Decision 1.
+    * Vectors live in their own table, `study_criteria_embeddings` (migration `0010`), which replaces the never-populated `studies.criteria_embedding` column. Writing a vector therefore never touches the audited trial row or its `last_synced_at`, so it cannot mark matches stale. *Verified by* `test_embedding_write_does_not_change_last_synced_at`.
+    * Vector writes are not audited, a deliberate exception to "every write is audited". A vector is derived, rebuildable retrieval state, records no clinical decision, and is never shown as evidence.
+    * Nothing about a search is stored: the candidate list, the query vector and the similarity scores exist only for the request. The decisions made from the list are stored and audited by US-2.4 and US-3.4.
+    * The represented text is the title, the conditions and the criteria text, not the criteria alone, so trials without criteria text can still be ranked.
 
-* **US-3.2: Geospatial Recruiting Site Ranking Within Travel Radius**
+* **US-3.2: Nearest Recruiting Sites Within a Chosen Distance**
+  * **Status:** Planned · **Depends on:** US-1.3
   * **As a** Patient Navigator,
-  * **I want** eligible trials paired with the nearest recruiting hospitals within the patient's maximum driving distance,
-  * **So that** patients are only referred to convenient treatment centers.
+  * **I want** each matched trial's recruiting sites ordered by distance from the patient, limited to a radius I choose,
+  * **So that** I refer patients to sites they can realistically reach, without losing sight of sites whose distance is unknown.
   * **Acceptance Criteria:**
-    * Sites with valid coordinates where `distance_miles > patient.max_travel_miles` are excluded, and remaining sites are sorted ascending by Haversine distance (miles).
-    * Sites missing `latitude`/`longitude` are retained at the bottom of the list (`distance_miles = None`) rather than silently dropped.
-
-* **US-3.3: Reverse Trial-to-Patient Cohort Screening (`1 Trial -> N Patients`)**
-  * **As a** Clinical Trial Recruiter,
-  * **I want to** screen our synthetic EHR patient registry against a specific `NCT ID`,
-  * **So that** I can rapidly build an outreach shortlist to meet study enrollment targets.
-  * **Acceptance Criteria:**
-    * `POST /api/v1/matches/screen-cohort` applies the study's demographic/condition filters in SQL, runs clinical reasoning across surviving candidates, calculates distance to the nearest recruiting site, and logs a `COHORT_SCREENING` audit event.
+    * **Given** a radius (or the default), **when** sites are listed for a trial, **then** sites within it are ordered nearest first and sites beyond it are left out, with a count of how many were left out.
+    * Distances are straight-line ("as the crow flies") in miles and are labelled as such, never presented as driving distance.
+    * **[Safety]** **Given** a site has no recorded location, **then** it is still listed, after the measured sites and flagged "distance unknown", never dropped.
+    * **[Safety]** **Given** the patient has no recorded location, **then** every site is listed, unordered and flagged "patient location unknown", never an empty list.
+    * Only sites marked as recruiting for that trial are listed by default; sites whose recruitment status is unknown are included and flagged.
+    * **[Privacy]** The patient's location is used only to compute distances; it is never sent to an AI provider or written to logs.
   * **Implementation & Guardrails (planned):**
-    * **Same decision as a single pair.** Each candidate is decided and recorded through the same decide-then-record steps as a single pair (`EligibilityService`, US-2.4; extract them then if a separate service needs them), so a cohort verdict can never differ from a single-pair verdict for the same inputs.
-    * **Bounded and failure-tolerant.** A semaphore caps concurrent LLM calls. One candidate's upstream failure is reported for that candidate and does not abort the cohort.
-    * **Audit.** One `MATCH_EVALUATED` entry per stored candidate, plus one `COHORT_SCREENING` entry for the run.
+    * **Pure rule.** Haversine distance (Earth radius 3,958.8 mi), radius filtering and ordering live in `app/domain/site_distance.py`, over schema records only, so the domain import guardrail proves they do no I/O. Planned tests: `test_sites_are_ordered_nearest_first_within_the_radius`, `test_sites_without_coordinates_are_kept_last_and_flagged`, `test_patient_without_coordinates_gets_every_site_flagged`, `test_haversine_matches_known_city_pair_distances`.
+    * **Contract.** The radius is a request parameter in miles with a default and an upper bound (US-3.3, US-3.4), not a patient attribute. Each site carries distance (or `null`), a distance-basis label, and its recruitment status from `study_facilities`.
+  * **Open Decisions:**
+    1. **Defaults.** *Proposed:* 100 miles by default, 500 at most; recruiting means `study_facilities.recruitment_status = RECRUITING`.
+
+* **US-3.3: Screen the Patient Registry for One Trial**
+  * **Status:** Planned · **Depends on:** US-2.4, US-3.2
+  * **As a** Clinical Trial Recruiter,
+  * **I want to** screen the synthetic patient registry against one trial and get a ranked shortlist with each candidate's verdict, missing workup and nearest site,
+  * **So that** I can build an outreach list that meets the trial's enrollment target.
+  * **Acceptance Criteria:**
+    * **Given** a trial, **when** I run a screening, **then** every registry patient is checked against the hard rules, and patients who are not excluded are evaluated in full, up to a per-run limit.
+    * **[Safety]** Only the hard rules (US-2.2) may exclude a patient before full evaluation; similarity of conditions may only order candidates, never remove them.
+    * **[Safety]** Each candidate's verdict is decided exactly as a single patient–trial evaluation would decide it (US-2.4), so a screening can never produce a different verdict for the same inputs.
+    * **Given** a candidate's previous result is still current (same trial and chart, not stale), **then** it is reused instead of being re-evaluated.
+    * **Given** more candidates than the per-run limit, **then** the run says how many were not evaluated, so the recruiter can run again; **given** one candidate's evaluation fails, **then** that candidate is reported as failed and the rest of the run completes.
+    * The shortlist is ordered by verdict (Eligible, then Potentially Eligible), then fewest missing-workup items, then nearest recruiting site. It is never ordered by the model's self-reported confidence. Ineligible patients are counted but not shortlisted.
+    * **[Safety]** Every shortlisted candidate is presented as an unreviewed recommendation; no outreach happens without clinician sign-off (US-4.2).
+    * **[Compliance]** A screening is attributable to an identified person, and is audited once for the run (trial, limits, counts, who ran it and when) and once per stored evaluation; results and audit entries are saved together or not at all.
+  * **Implementation & Guardrails (planned):**
+    * **Endpoint.** `POST /api/v1/eligibility/cohort-screenings` (`nct_id`, `max_candidates`, `radius_miles`) → the run summary and shortlist; identified actor via `ClinicalActorContextDep`; audited as `COHORT_SCREENING` plus `MATCH_EVALUATED` per stored candidate.
+    * **One decision path.** Each candidate goes through the same decide-then-record steps as US-2.4 (`EligibilityService`, `app/services/eligibility_service.py`), extracted into a shared service if needed; the verdict rules stay in `app/domain/eligibility_verdict.py`. Planned tests: `test_cohort_verdict_equals_single_pair_verdict_for_the_same_inputs`, `test_only_hard_rules_exclude_before_evaluation`, `test_fresh_matches_are_reused_without_an_llm_call`.
+    * **Capped and synchronous.** One request, one transaction; a semaphore bounds concurrent model calls; a failed candidate writes nothing and the rest commit with the run. Planned tests: `test_run_reports_candidates_beyond_the_cap`, `test_one_failed_candidate_does_not_abort_the_run`, `test_shortlist_order_ignores_model_confidence`.
+    * **Accepted limitation.** Large registries need several runs; a background job is the follow-up if the cap proves too small.
+  * **Open Decisions:**
+    1. **Limits.** *Proposed:* 20 model evaluations per run by default, 50 at most; at most 5 concurrent model calls.
+
+* **US-3.4: Find a Patient's Best-Matching Trials**
+  * **Status:** Planned · **Depends on:** US-2.4, US-3.1, US-3.2
+  * **As a** Clinical Coordinator,
+  * **I want to** search the trial catalog for one patient and get the most relevant recruiting trials evaluated, each with its verdict, missing workup and nearest sites,
+  * **So that** I can discuss realistic trial options with the patient's physician at the point of care.
+  * **Acceptance Criteria:**
+    * **Given** a patient, **when** I search, **then** the most relevant trials (US-3.1), up to the number I ask for, are evaluated in full (US-2.4), and each result shows its verdict, missing workup and nearest recruiting sites within my chosen radius (US-3.2).
+    * **[Safety]** The response says how many trials passed the hard rules in total, and that trials beyond the requested number have not been evaluated, never that they are ineligible.
+    * **[Safety]** Each verdict is decided exactly as a single patient–trial evaluation would decide it, and results still current for that patient are reused instead of re-evaluated.
+    * **[Safety]** Results are ordered by verdict, then fewest missing-workup items, then relevance, never by the model's self-reported confidence, and are presented as unreviewed recommendations pending clinician sign-off (US-4.2).
+    * **[Compliance]** A search is attributable to an identified person and audited once for the search and once per stored evaluation, together or not at all.
+    * **Given** one trial's evaluation fails, **then** that trial is reported as failed and the others are still returned.
+  * **Implementation & Guardrails (planned):**
+    * **Endpoint.** `POST /api/v1/eligibility/patient-searches` (`patient_id`, `top_k`, `radius_miles`) → the search summary and evaluated trials; identified actor via `ClinicalActorContextDep`; audited as a search event plus `MATCH_EVALUATED` per stored evaluation. The route name is confirmed at implementation.
+    * **Reuse, not re-implementation.** Retrieval from US-3.1, the decide-then-record path from US-2.4 (shared with US-3.3), and site distance from `app/domain/site_distance.py`. Planned tests: `test_search_verdicts_equal_single_pair_verdicts`, `test_search_reports_total_candidates_beyond_top_k`, `test_search_reuses_current_matches`.
+  * **Open Decisions:**
+    1. **Limits.** *Proposed:* 10 trials by default, 50 at most; the same concurrency bound as US-3.3.
 
 ---
 
@@ -461,7 +536,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **I want** every AI trial recommendation to pause at an approval checkpoint until an authorized coordinator submits a signed determination,
   * **So that** no patient referral is finalized without human clinical oversight.
   * **Acceptance Criteria:**
-    * LangGraph suspends execution at `human_review_gate` (`interrupt()`) until `POST /api/v1/matches/review` resumes the thread (`Command(resume=...)`) with `reviewer_id`, `approved`, and `reason_for_change`, writing a `HUMAN_IN_THE_LOOP_SIGNOFF` audit entry.
+    * LangGraph suspends execution at `human_review_gate` (`interrupt()`) until `POST /api/v1/eligibility/matches/{match_id}/review` resumes the thread (`Command(resume=...)`) with `reviewer_id`, `approved`, and `reason_for_change`, writing a `HUMAN_IN_THE_LOOP_SIGNOFF` audit entry.
   * **Implementation & Guardrails (planned):**
     * **The AI verdict is never edited.** The reviewer's decision is a separate append-only `MatchDetermination` referencing the match and the `MATCH_EVALUATED` audit entry it reviewed, so the record always shows both what the AI said and what the human decided. The graph node in `app/agents/` calls services; it does not decide eligibility itself.
 
@@ -498,7 +573,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **I want** a dedicated cohort screening tab where I can enter any ingested `NCT ID` and view ranked patient candidates,
   * **So that** I can build outreach shortlists visually without calling raw REST APIs.
   * **Acceptance Criteria:**
-    * Tab 2 invokes `POST /api/v1/matches/screen-cohort` and displays ranked candidates with verdicts, missing lab flags, and nearest recruiting site distances.
+    * Tab 2 invokes `POST /api/v1/eligibility/cohort-screenings` (US-3.3) and displays ranked candidates with verdicts, missing lab flags, and nearest recruiting site distances.
 
 * **US-5.3a: Automated Clinical Evals & GitHub Actions CI**
   * **As an** AI Engineering Lead,

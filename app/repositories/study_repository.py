@@ -1,23 +1,27 @@
-"""Idempotent study upserts, study↔facility link sync (US-1.2/1.3), and catalog reads (US-1.4)."""
+"""Idempotent study upserts, study↔facility link sync (US-1.2/1.3), catalog reads (US-1.4), and
+candidate-trial retrieval reads (US-3.1)."""
 
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import Float, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload, selectinload
 
 from app.core.clock import utc_now
 from app.models.facility import Facility
 from app.models.study import Study
+from app.models.study_criteria_embedding import StudyCriteriaEmbedding
 from app.models.study_facility import StudyFacility
 from app.repositories.pagination import paginate
+from app.schemas.candidate_trial import TrialCandidateRecord
 from app.schemas.ingestion import (
     NormalizedFacilityLocation,
     NormalizedStudy,
     missing_field_updates,
 )
+from app.schemas.study import StudyEmbeddingSource
 
 _WITH_SITES = selectinload(Study.study_facilities).joinedload(StudyFacility.facility)
 _SITE_DETAIL_FIELDS = ("recruitment_status", "local_contact_name", "local_contact_email")
@@ -138,3 +142,59 @@ class StudyRepository:
             limit=limit,
             offset=offset,
         )
+
+    async def find_retrieval_candidates(
+        self,
+        *,
+        recruiting_status: str,
+        patient_age: int | None,
+        query_embedding: list[float] | None,
+    ) -> list[TrialCandidateRecord]:
+        """A superset of the trials the hard rules admit, with each one's distance to the query.
+
+        Only a speed-up: `evaluate_prefilter()` decides. So every condition here is looser than
+        the rule it mirrors. Status is a case-insensitive substring match (the rule trims and
+        compares exactly); age bounds apply only when the patient's age is recorded (a missing
+        age keeps the trial); sex is not filtered (study-side aliases make SQL equality fragile).
+        """
+        distance = (
+            StudyCriteriaEmbedding.embedding.cosine_distance(query_embedding)
+            if query_embedding is not None
+            else literal(None, Float)
+        )
+        stmt = (
+            select(
+                Study.nct_id,
+                Study.brief_title,
+                Study.overall_status,
+                Study.conditions,
+                Study.sex,
+                Study.min_age_years,
+                Study.max_age_years,
+                Study.last_synced_at,
+                distance.label("cosine_distance"),
+            )
+            .outerjoin(StudyCriteriaEmbedding, StudyCriteriaEmbedding.study_id == Study.id)
+            .where(Study.overall_status.ilike(f"%{recruiting_status}%"))
+            .order_by(Study.nct_id)
+        )
+        if patient_age is not None:
+            stmt = stmt.where(
+                or_(Study.min_age_years.is_(None), Study.min_age_years <= patient_age),
+                or_(Study.max_age_years.is_(None), Study.max_age_years >= patient_age),
+            )
+        rows = await self._session.execute(stmt)
+        return [TrialCandidateRecord.model_validate(row) for row in rows]
+
+    async def list_embedding_sources(self) -> list[StudyEmbeddingSource]:
+        """Every study's representation inputs, in NCT ID order (for the operator refresh)."""
+        rows = await self._session.execute(
+            select(
+                Study.id,
+                Study.nct_id,
+                Study.brief_title,
+                Study.conditions,
+                Study.eligibility_criteria_raw,
+            ).order_by(Study.nct_id)
+        )
+        return [StudyEmbeddingSource.model_validate(row) for row in rows]
