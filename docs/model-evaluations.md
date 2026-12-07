@@ -106,3 +106,21 @@ SYNTH-PT-001 is now a regression case. `REASONING_CONTRACT_VERSION` was not bump
 
 Before this, a restructure of the whole prompt was tried and reverted. It kept every rule and example, reordered into sections, and fixed SYNTH-PT-001 too (0 of 12), but made "no more than 1 line of prior chemotherapy" a false `NO` in 1 of 8 runs where the committed prompt answers `UNKNOWN` 8 of 8; restoring "never guess" as its own step made it 4 of 10. Layout alone changes answers, so the prompt is edited only with the known-hard set run before and after. *Verified by* `test_system_prompt_keeps_the_trial_out_of_the_patients_evidence`; live, opt-in: `test_whole_trial_known_hard_case`.
 
+
+## E-12. Live patient search: a reused misreading and a placeholder criterion (SYNTH-PT-001)
+*2026-12-07 · US-2.3, US-3.4 · `REASONING_CONTRACT_VERSION` 2 → 3; placeholder bullets dropped*
+
+The first live patient search (US-3.4) on the dev database, `gpt-4o`, SYNTH-PT-001 against 46 recruiting trials (45 passed the hard rules). Run twice, before and after two fixes:
+
+| | Run 1 (contract 2) | Run 2 (contract 3, splitter fixed) |
+|---|---|---|
+| Trials evaluated / reused | 10 / 1 | 11 / 0 |
+| Ineligible / Potentially Eligible | 7 / 4 | 7 / 4, the same trials |
+| NCT05950945 E1 "prior ADC" | `VIOLATED` on trastuzumab (reused) | `SATISFIED` |
+| NCT06603597 flags | none | "No exclusion criteria were evaluated" |
+| Latency | 25 s | 26 s |
+
+* **A reused verdict still showed the E-10 misreading.** Run 1 reused the NCT05950945 match judged at 19:31, before E-11's worked example, so its E1 clause still read trastuzumab as an antibody-drug conjugate. No verdict changed (I3 excludes HER2-positive disease), but a reviewer would see the wrong reasoning, and batch reuse notices only a new reasoning contract, not a prompt change. E-11 chose not to bump the contract for that reason; this run reversed it, and every earlier AI verdict is now re-judged when a batch reaches it. Re-evaluated alone, E1 came back `SATISFIED`.
+* **A "None" bullet was asked as a criterion.** NCT06603597 publishes its exclusion section as `* None`. The splitter numbered it E1, the model could only answer it as unknown, and the verdict was Potentially Eligible with no missing-workup flag and a rationale calling the patient eligible. Placeholder bullets are no longer numbered; the clause-coverage cap still keeps such a trial below Eligible, now with its flag.
+* **Verdicts were stable; workup lists were not.** All 7 Ineligible verdicts rest on recorded facts in both runs (HER2-negative or ER-positive trials, early-stage trials against stage IIIA, treatment-naive trials against prior trastuzumab). NCT07057427 kept its verdict, but its missing-workup list went from 8 items to 1 at temperature 0: the checklist a coordinator sees varies between runs even when the verdict does not.
+* No result had a recruiting site within 100 miles of the patient (Boston); every result trial's sites were over 500 miles away or not recruiting. A data fact, not a model one: each result was listed and flagged, as US-3.2 requires.
