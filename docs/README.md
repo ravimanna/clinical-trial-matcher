@@ -55,7 +55,7 @@ routers → services → {repositories, clients} → {models, schemas, core}
 | Agents | `app/agents/` | LangGraph graph, checkpointer and HITL interrupt (Phase 4) |
 | Evals | `evals/` | Unit, integration, architecture-guardrail and AI evaluation tests |
 
-Engineering rules for contributors are in [CLAUDE.md](../CLAUDE.md).
+New to the codebase? The [code tour](code-tour.md) follows one eligibility evaluation through every layer. Engineering rules for contributors are in [CLAUDE.md](../CLAUDE.md).
 
 ---
 
@@ -250,12 +250,12 @@ alembic check                 # confirms there is no drift between models and mi
 |---|---|---|
 | 0 | Clean Architecture scaffold, RFC 7807 errors, JSON logging, Postgres + pgvector, Alembic | ✅ Done |
 | 1 | ClinicalTrials.gov v2 client, idempotent ingest, facility MDM, catalog APIs, audit ledger and integrity API | ✅ Done |
-| 2 | Synthetic patient registry ✅, deterministic pre-filter ✅, structured LLM reasoning, eligibility API | 🔄 In progress |
-| 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening | Planned |
+| 2 | Synthetic patient registry, deterministic pre-filter, structured LLM reasoning, eligibility API | ✅ Done |
+| 3 | Two-stage hybrid retrieval (SQL + pgvector) ✅, Haversine site ranking ✅, reverse cohort screening, point-of-care trial search | 🔄 In progress |
 | 4 | LangGraph HITL workflow, multi-turn Co-Pilot, MCP tool server | Planned |
 | 5 | PII scrubber, two-pane Streamlit UI, GitHub Actions CI, Docker and AWS ECS/Fargate deployment, demo video | Planned |
 
-The user stories and acceptance criteria are in [user-stories.md](user-stories.md).
+The user stories and acceptance criteria are in [user-stories.md](user-stories.md). Decisions that span several stories, the open questions between them, and deferred work are in [decisions.md](decisions.md).
 
 ---
 
@@ -275,7 +275,7 @@ clinical-trial-matcher/
 │   ├── agents/               # LangGraph (Phase 4)
 │   ├── routers/              # Thin APIRouters
 │   └── data/                 # Synthetic scenario fixtures
-├── docs/                     # README, architecture diagram, user stories
+├── docs/                     # README, architecture diagram, user stories, decision log, code tour
 ├── evals/                    # Test suite
 ├── ui/                       # Streamlit reviewer UI (Phase 5)
 ├── docker-compose.yml

@@ -1,8 +1,10 @@
-"""User-story traceability: every test and file named in docs/user-stories.md must exist.
+"""Documentation traceability: every test, file, symbol and story the docs name must exist.
 
 Safety, compliance and privacy acceptance criteria cite the tests that prove them and the modules
 that enforce them. Renaming or deleting either would otherwise silently orphan the criterion,
-leaving the document claiming a guarantee that nothing checks any more.
+leaving the document claiming a guarantee that nothing checks any more. The same holds for the
+cross-story decision log (docs/decisions.md), which points back at stories, and the code tour
+(docs/code-tour.md), which walks newcomers through named files and functions.
 """
 
 import ast
@@ -11,6 +13,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 USER_STORIES = PROJECT_ROOT / "docs" / "user-stories.md"
+DECISIONS = PROJECT_ROOT / "docs" / "decisions.md"
+CODE_TOUR = PROJECT_ROOT / "docs" / "code-tour.md"
 EVALS_DIR = PROJECT_ROOT / "evals"
 
 _VERIFIED_BY_MARKER = "*Verified by*"
@@ -19,6 +23,12 @@ _STORY_HEADER = re.compile(r"^\* \*\*(US-[\w.]+):", re.MULTILINE)
 _IMPLEMENTED = "**Status:** Implemented"
 # Repository paths a story can name; a trailing slash names a directory.
 _CITED_PATH = re.compile(r"`((?:app|evals|alembic)/[\w./-]+)`")
+# Any repository path in a doc: in backticks, a relative link (`../app/...`) or a code block.
+_ANY_PATH = re.compile(r"(?<![\w/])(?:\.\./)?((?:app|evals|alembic)/[\w./-]*[\w/])")
+_STORY_REFERENCE = re.compile(r"\bUS-\d+\.\d+[a-z]?\b")
+# A code-tour stop: **[label](../path.py)** · `Symbol`, `Class.method`
+_TOUR_STOP = re.compile(r"^\*\*\[[^\]]+\]\(\.\./([\w./-]+\.py)\)\*\*(?: · (.+))?$", re.MULTILINE)
+_TOUR_SYMBOL = re.compile(r"`([A-Za-z_][\w.]*)`")
 
 
 def cited_test_names(document: str) -> list[str]:
@@ -67,6 +77,53 @@ def find_missing_paths(document: str, root: Path) -> list[str]:
     ]
 
 
+def find_missing_doc_paths(document: str, root: Path) -> list[str]:
+    """Every repository path a doc names, anywhere in it, that does not exist."""
+    named = dict.fromkeys(_ANY_PATH.findall(document))
+    return [path for path in named if not (root / path).exists()]
+
+
+def story_ids(document: str) -> set[str]:
+    return {header.group(1) for header in _STORY_HEADER.finditer(document)}
+
+
+def find_unknown_story_references(document: str, known: set[str]) -> list[str]:
+    """Story IDs a doc refers to that no story in docs/user-stories.md defines."""
+    return [ref for ref in dict.fromkeys(_STORY_REFERENCE.findall(document)) if ref not in known]
+
+
+def tour_stop_symbols(document: str) -> list[tuple[str, str]]:
+    """(file, symbol) for every symbol a code-tour stop names beside its file."""
+    return [
+        (path, symbol)
+        for stop in _TOUR_STOP.finditer(document)
+        for path, symbols in [(stop.group(1), stop.group(2) or "")]
+        for symbol in _TOUR_SYMBOL.findall(symbols)
+    ]
+
+
+def defined_names(source: str) -> set[str]:
+    """Every class, function, method and assigned name defined anywhere in a module."""
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(target.id for target in node.targets if isinstance(target, ast.Name))
+    return names
+
+
+def find_missing_tour_symbols(document: str, root: Path) -> list[str]:
+    """`file: symbol` for every tour symbol its file no longer defines (`A.b` needs both)."""
+    missing: list[str] = []
+    for path, symbol in tour_stop_symbols(document):
+        file = root / path
+        names = defined_names(file.read_text(encoding="utf-8")) if file.exists() else set()
+        if not all(part in names for part in symbol.split(".")):
+            missing.append(f"{path}: {symbol}")
+    return missing
+
+
 def test_every_verified_by_citation_names_an_existing_test() -> None:
     document = USER_STORIES.read_text(encoding="utf-8")
     assert find_orphaned_citations(document, defined_test_names(EVALS_DIR)) == []
@@ -109,6 +166,67 @@ def test_traceability_guardrail_flags_a_missing_test() -> None:
         "* Mentions `test_outside_marker` without citing it.\n"
     )
     assert find_orphaned_citations(document, {"test_present"}) == ["test_renamed_away"]
+
+
+def test_decision_log_and_code_tour_name_only_existing_paths() -> None:
+    for doc in (DECISIONS, CODE_TOUR):
+        assert find_missing_doc_paths(doc.read_text(encoding="utf-8"), PROJECT_ROOT) == [], doc.name
+
+
+def test_decision_log_and_code_tour_cite_only_existing_stories() -> None:
+    known = story_ids(USER_STORIES.read_text(encoding="utf-8"))
+    for doc in (DECISIONS, CODE_TOUR):
+        assert find_unknown_story_references(doc.read_text(encoding="utf-8"), known) == [], doc.name
+
+
+def test_code_tour_stops_name_only_existing_symbols() -> None:
+    assert find_missing_tour_symbols(CODE_TOUR.read_text(encoding="utf-8"), PROJECT_ROOT) == []
+
+
+def test_decision_log_and_code_tour_give_the_checks_something_to_check() -> None:
+    # Guards the three checks above against passing vacuously if a format drifts.
+    decisions = DECISIONS.read_text(encoding="utf-8")
+    tour = CODE_TOUR.read_text(encoding="utf-8")
+    assert len(set(_STORY_REFERENCE.findall(decisions))) >= 15
+    assert len(set(_ANY_PATH.findall(tour))) >= 15
+    assert len(tour_stop_symbols(tour)) >= 10
+
+
+def test_doc_path_guardrail_flags_missing_paths_in_any_form(tmp_path: Path) -> None:
+    (tmp_path / "app" / "core").mkdir(parents=True)
+    (tmp_path / "app" / "core" / "present.py").touch()
+    document = (
+        "See [present](../app/core/present.py) and `app/core/`.\n"
+        "Gone: [moved](../app/core/moved.py), `app/core/renamed.py`.\n"
+        "```\npytest evals/test_gone.py -v\n```\n"
+    )
+    assert find_missing_doc_paths(document, tmp_path) == [
+        "app/core/moved.py",
+        "app/core/renamed.py",
+        "evals/test_gone.py",
+    ]
+
+
+def test_story_reference_guardrail_flags_unknown_stories() -> None:
+    document = "Applies to US-2.4, US-5.3a and US-9.9; see US-2.4 again."
+    assert find_unknown_story_references(document, {"US-2.4", "US-5.3a"}) == ["US-9.9"]
+
+
+def test_tour_symbol_guardrail_flags_renamed_symbols(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "service.py").write_text(
+        "class Service:\n    async def run(self):\n        pass\n\nServiceDep = Service\n"
+    )
+    document = (
+        "**[app/service.py](../app/service.py)** · `Service.run`, `ServiceDep`\n"
+        "**[app/service.py](../app/service.py)** · `Service.renamed`, `gone`\n"
+        "**[app/missing.py](../app/missing.py)** · `Anything`\n"
+    )
+    assert find_missing_tour_symbols(document, tmp_path) == [
+        "app/service.py: Service.renamed",
+        "app/service.py: gone",
+        "app/missing.py: Anything",
+    ]
 
 
 def test_defined_test_names_include_sync_and_async_tests(tmp_path: Path) -> None:
