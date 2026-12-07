@@ -234,3 +234,42 @@ async def test_list_studies_does_not_load_sites(db_session: AsyncSession) -> Non
     assert "study_facilities" in sa_inspect(study).unloaded
     with pytest.raises(InvalidRequestError):
         _ = study.study_facilities
+
+
+# --- list_sites (US-3.2) ----------------------------------------------------------------------
+
+
+async def test_list_sites_projects_each_site_with_its_location_and_status(
+    db_session: AsyncSession,
+) -> None:
+    located = facility_location(
+        "Synthetic Mapped Site", latitude=42.36, longitude=-71.06, recruitment_status="RECRUITING"
+    )
+    await _upsert(db_session, _study(locations=[located, SITE_B]))
+    await db_session.commit()
+
+    sites = await StudyRepository(db_session).list_sites(NCT_ID)
+
+    assert sites is not None
+    by_name = {site.facility_name: site for site in sites}
+    assert set(by_name) == {"Synthetic Mapped Site", "Synthetic Cancer Center"}
+    mapped = by_name["Synthetic Mapped Site"]
+    assert (mapped.latitude, mapped.longitude, mapped.recruitment_status) == (
+        42.36,
+        -71.06,
+        "RECRUITING",
+    )
+    unmapped = by_name["Synthetic Cancer Center"]
+    assert (unmapped.latitude, unmapped.recruitment_status) == (None, "NOT_YET_RECRUITING")
+
+
+async def test_list_sites_distinguishes_an_unknown_study_from_one_without_sites(
+    db_session: AsyncSession,
+) -> None:
+    await _upsert(db_session, _study(locations=[]))
+    await db_session.commit()
+
+    repository = StudyRepository(db_session)
+
+    assert await repository.list_sites(NCT_ID) == []
+    assert await repository.list_sites("NCT09990099") is None

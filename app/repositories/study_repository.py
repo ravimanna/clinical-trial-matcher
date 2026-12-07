@@ -1,5 +1,5 @@
-"""Idempotent study upserts, study↔facility link sync (US-1.2/1.3), catalog reads (US-1.4), and
-candidate-trial retrieval reads (US-3.1)."""
+"""Idempotent study upserts, study↔facility link sync (US-1.2/1.3), catalog reads (US-1.4),
+candidate-trial retrieval reads (US-3.1) and site-location reads (US-3.2)."""
 
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -22,6 +22,7 @@ from app.schemas.ingestion import (
     missing_field_updates,
 )
 from app.schemas.study import StudyEmbeddingSource
+from app.schemas.study_site import StudySiteRecord
 
 _WITH_SITES = selectinload(Study.study_facilities).joinedload(StudyFacility.facility)
 _SITE_DETAIL_FIELDS = ("recruitment_status", "local_contact_name", "local_contact_email")
@@ -198,3 +199,32 @@ class StudyRepository:
             ).order_by(Study.nct_id)
         )
         return [StudyEmbeddingSource.model_validate(row) for row in rows]
+
+    async def list_sites(self, nct_id: str) -> list[StudySiteRecord] | None:
+        """Every site of the study with its recorded location, or None if the study is unknown.
+
+        A column projection, not the ORM aggregate: distance needs only these fields, and a large
+        trial can list hundreds of sites.
+        """
+        study_id = await self._session.scalar(select(Study.id).where(Study.nct_id == nct_id))
+        if study_id is None:
+            return None
+        rows = await self._session.execute(
+            select(
+                Facility.id.label("facility_id"),
+                Facility.facility_name,
+                Facility.city,
+                Facility.state,
+                Facility.zip_code,
+                Facility.country,
+                Facility.latitude,
+                Facility.longitude,
+                StudyFacility.recruitment_status,
+                StudyFacility.local_contact_name,
+                StudyFacility.local_contact_email,
+            )
+            .join(Facility, StudyFacility.facility_id == Facility.id)
+            .where(StudyFacility.study_id == study_id)
+            .order_by(Facility.id)
+        )
+        return [StudySiteRecord.model_validate(row) for row in rows]

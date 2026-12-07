@@ -39,6 +39,7 @@ from app.services.candidate_trial_service import CandidateTrialService
 from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
 from app.services.study_service import StudyService
+from app.services.study_site_service import StudySiteService
 from app.services.synthetic_patient_service import SyntheticPatientService
 
 # scope="function" commits/rolls back *before* the response is sent, so a failed commit
@@ -178,6 +179,15 @@ def get_candidate_trial_service(
     return CandidateTrialService(synthetic_patient_repository, study_repository, embedding_client)
 
 
+def get_study_site_service(
+    study_repository: Annotated[StudyRepository, Depends(_get_study_repository)],
+    synthetic_patient_repository: Annotated[
+        SyntheticPatientRepository, Depends(_get_synthetic_patient_repository)
+    ],
+) -> StudySiteService:
+    return StudySiteService(study_repository, synthetic_patient_repository)
+
+
 StudyServiceDep = Annotated[StudyService, Depends(get_study_service)]
 FacilityServiceDep = Annotated[FacilityService, Depends(get_facility_service)]
 AuditLogServiceDep = Annotated[AuditLogService, Depends(get_audit_log_service)]
@@ -186,6 +196,7 @@ SyntheticPatientServiceDep = Annotated[
 ]
 EligibilityServiceDep = Annotated[EligibilityService, Depends(get_eligibility_service)]
 CandidateTrialServiceDep = Annotated[CandidateTrialService, Depends(get_candidate_trial_service)]
+StudySiteServiceDep = Annotated[StudySiteService, Depends(get_study_site_service)]
 
 
 # --- Request actor (who is writing, for the audit ledger) -------------------------------------

@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import _get_clinical_trials_client, _get_embedding_client
 from app.core.middleware import REQUEST_ID_HEADER
 from app.models import Study, StudyCriteriaEmbedding
+from app.repositories import SyntheticPatientRepository
+from app.schemas import SyntheticPatientUpsertInput
 from evals.ctgov_fakes import (
     ScriptedTransport,
     SleepSpy,
@@ -22,7 +24,13 @@ from evals.ctgov_fakes import (
     ctgov_study,
     fake_ctgov_client,
 )
-from evals.helpers import ApiClientFactory, assert_problem, audit_actors, count_rows
+from evals.helpers import (
+    ApiClientFactory,
+    assert_problem,
+    audit_actors,
+    core_patient,
+    count_rows,
+)
 from evals.openai_fakes import EmbeddingTransport, fake_embedding_client
 
 
@@ -284,3 +292,90 @@ async def test_refresh_rejects_out_of_range_limit(api: httpx.AsyncClient, limit:
     response = await api.post(REFRESH_URL, json={"limit": limit})
 
     assert response.status_code == 422
+
+
+# --- GET /{nct_id}/sites (US-3.2) -------------------------------------------------------------
+
+SITES_URL = "/api/v1/studies/NCT09990001/sites"
+LOCATED_PATIENT_ID = "SYNTH-PT-311"
+
+
+async def _ingest_with_located_patient(
+    api: httpx.AsyncClient, upstream: ScriptedTransport, db_session: AsyncSession
+) -> None:
+    """Ingest the sample page (one Boston site) and store a patient in Boston."""
+    upstream.enqueue(_sample_page())
+    await _ingest(api)
+    data = core_patient("SYNTH-PT-001").model_dump(mode="json") | {
+        "patient_id": LOCATED_PATIENT_ID,
+        "latitude": 42.3601,
+        "longitude": -71.0589,
+    }
+    await SyntheticPatientRepository(db_session).upsert_patient(
+        SyntheticPatientUpsertInput.model_validate(data)
+    )
+    await db_session.commit()
+
+
+async def test_study_sites_report_straight_line_distance_from_the_patient(
+    api: httpx.AsyncClient, upstream: ScriptedTransport, db_session: AsyncSession
+) -> None:
+    await _ingest_with_located_patient(api, upstream, db_session)
+
+    response = await api.get(SITES_URL, params={"patient_id": LOCATED_PATIENT_ID})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert (body["distance_basis"], body["radius_miles"], body["patient_location_known"]) == (
+        "STRAIGHT_LINE_MILES",
+        100,
+        True,
+    )
+    [site] = body["items"]
+    assert (site["facility_name"], site["distance_status"]) == (
+        "Synthetic General Hospital",
+        "MEASURED",
+    )
+    assert site["distance_miles"] < 1
+    assert "latitude" not in body and "latitude" not in site
+
+
+@pytest.mark.parametrize(
+    ("url", "patient_id", "detail"),
+    [
+        (SITES_URL, "SYNTH-PT-399", "Synthetic patient SYNTH-PT-399 not found."),
+        ("/api/v1/studies/NCT09990399/sites", LOCATED_PATIENT_ID, "Study NCT09990399 not found."),
+    ],
+    ids=["unknown-patient", "unknown-study"],
+)
+async def test_study_sites_for_unknown_study_or_patient_is_404(
+    api: httpx.AsyncClient,
+    upstream: ScriptedTransport,
+    db_session: AsyncSession,
+    url: str,
+    patient_id: str,
+    detail: str,
+) -> None:
+    await _ingest_with_located_patient(api, upstream, db_session)
+
+    response = await api.get(url, params={"patient_id": patient_id})
+
+    assert assert_problem(response, 404, "RESOURCE_NOT_FOUND")["detail"] == detail
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"patient_id": LOCATED_PATIENT_ID, "radius_miles": 0},
+        {"patient_id": LOCATED_PATIENT_ID, "radius_miles": 501},
+        {"patient_id": "not-a-patient"},
+        {},
+    ],
+    ids=["zero-radius", "radius-above-cap", "malformed-patient", "no-patient"],
+)
+async def test_study_sites_reject_invalid_radius_or_patient(
+    api: httpx.AsyncClient, params: dict[str, Any]
+) -> None:
+    response = await api.get(SITES_URL, params=params)
+
+    assert_problem(response, 422, "REQUEST_VALIDATION_ERROR")

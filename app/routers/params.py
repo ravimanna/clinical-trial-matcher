@@ -17,6 +17,9 @@ from app.schemas.synthetic_patient import (
 NctIdPath = Annotated[str, Path(pattern=NCT_ID_PATTERN, max_length=NCT_ID_MAX_LENGTH)]
 NctIdQuery = Annotated[str | None, Query(pattern=NCT_ID_PATTERN, max_length=NCT_ID_MAX_LENGTH)]
 PatientIdPath = Annotated[str, Path(max_length=SYNTHETIC_PATIENT_ID_MAX_LENGTH)]
+PatientIdRequiredQuery = Annotated[
+    str, Query(pattern=SYNTHETIC_PATIENT_ID_PATTERN, max_length=SYNTHETIC_PATIENT_ID_MAX_LENGTH)
+]
 PatientIdQuery = Annotated[
     str | None,
     Query(pattern=SYNTHETIC_PATIENT_ID_PATTERN, max_length=SYNTHETIC_PATIENT_ID_MAX_LENGTH),

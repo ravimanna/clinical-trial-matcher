@@ -5,6 +5,7 @@ from app.services.candidate_trial_service import CandidateTrialService
 from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
 from app.services.study_service import StudyService
+from app.services.study_site_service import StudySiteService
 from app.services.synthetic_patient_service import SyntheticPatientService
 
 __all__ = [
@@ -13,5 +14,6 @@ __all__ = [
     "EligibilityService",
     "FacilityService",
     "StudyService",
+    "StudySiteService",
     "SyntheticPatientService",
 ]

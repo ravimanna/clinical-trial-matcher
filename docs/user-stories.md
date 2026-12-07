@@ -463,7 +463,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * The represented text is the title, the conditions and the criteria text, not the criteria alone, so trials without criteria text can still be ranked.
 
 * **US-3.2: Nearest Recruiting Sites Within a Chosen Distance**
-  * **Status:** Planned · **Depends on:** US-1.3
+  * **Status:** Implemented · **Depends on:** US-1.3
   * **As a** Patient Navigator,
   * **I want** each matched trial's recruiting sites ordered by distance from the patient, limited to a radius I choose,
   * **So that** I refer patients to sites they can realistically reach, without losing sight of sites whose distance is unknown.
@@ -471,14 +471,26 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Given** a radius (or the default), **when** sites are listed for a trial, **then** sites within it are ordered nearest first and sites beyond it are left out, with a count of how many were left out.
     * Distances are straight-line ("as the crow flies") in miles and are labelled as such, never presented as driving distance.
     * **[Safety]** **Given** a site has no recorded location, **then** it is still listed, after the measured sites and flagged "distance unknown", never dropped.
-    * **[Safety]** **Given** the patient has no recorded location, **then** every site is listed, unordered and flagged "patient location unknown", never an empty list.
-    * Only sites marked as recruiting for that trial are listed by default; sites whose recruitment status is unknown are included and flagged.
+    * **[Safety]** **Given** a site's recorded location is incomplete or invalid, **then** it is treated as "distance unknown", never as zero.
+    * **[Safety]** **Given** the patient has no recorded location, **then** every site is listed, unordered by distance and flagged "patient location unknown", never an empty list.
+    * Only sites marked as recruiting for that trial are listed by default; sites whose recruitment status is unknown are included and flagged. Every response says how many sites the recruitment filter left out.
     * **[Privacy]** The patient's location is used only to compute distances; it is never sent to an AI provider or written to logs.
-  * **Implementation & Guardrails (planned):**
-    * **Pure rule.** Haversine distance (Earth radius 3,958.8 mi), radius filtering and ordering live in `app/domain/site_distance.py`, over schema records only, so the domain import guardrail proves they do no I/O. Planned tests: `test_sites_are_ordered_nearest_first_within_the_radius`, `test_sites_without_coordinates_are_kept_last_and_flagged`, `test_patient_without_coordinates_gets_every_site_flagged`, `test_haversine_matches_known_city_pair_distances`.
-    * **Contract.** The radius is a request parameter in miles with a default and an upper bound (US-3.3, US-3.4), not a patient attribute. Each site carries distance (or `null`), a distance-basis label, and its recruitment status from `study_facilities`.
-  * **Open Decisions:**
-    1. **Defaults.** *Proposed:* 100 miles by default, 500 at most; recruiting means `study_facilities.recruitment_status = RECRUITING`.
+  * **Implementation & Guardrails:**
+    * **Endpoint.** `GET /api/v1/studies/{nct_id}/sites?patient_id=…` with `radius_miles`, `recruiting_only` and paging; the response carries `distance_basis` (`STRAIGHT_LINE_MILES`), `patient_location_known`, `beyond_radius_count` and `not_recruiting_count`, and each site a `distance_status`. An unknown trial or patient is `404`; a radius outside the bounds is `422`. *Verified by* `test_study_sites_report_straight_line_distance_from_the_patient`, `test_study_sites_for_unknown_study_or_patient_is_404`, `test_study_sites_reject_invalid_radius_or_patient`.
+    * **Pure rule.** `select_nearby_sites()` (`app/domain/site_distance.py`) applies haversine over a sphere of radius 3,958.8 mi. The radius test is inclusive and uses the exact distance, rounding to 0.1 mi only for display. *Verified by* `test_haversine_matches_known_city_pair_distances`, `test_sites_are_ordered_nearest_first_within_the_radius`, `test_sites_beyond_the_radius_are_counted_not_listed`, `test_radius_uses_the_exact_distance_and_includes_its_boundary`.
+    * **Unknown is never dropped.** A point is used only when both coordinates are recorded, finite and in range. Sites without one follow the measured sites in name order; a patient without one sees every site in name order. *Verified by* `test_sites_without_coordinates_are_kept_last_and_flagged`, `test_partial_or_out_of_range_coordinates_are_unknown_not_zero`, `test_patient_without_coordinates_gets_every_site_flagged`, `test_patient_without_a_location_still_gets_every_recruiting_site` (all seen to fail with the corresponding branch removed).
+    * **Recruitment filter.** Statuses are compared trimmed and case-insensitively against `RECRUITING`; a blank status counts as unknown. *Verified by* `test_unknown_recruitment_status_is_kept_and_flagged`, `test_recruiting_only_counts_the_sites_it_leaves_out`.
+    * **Read path.** `StudyRepository.list_sites()` projects site columns rather than loading the study aggregate, and returns `None` only for an unknown study. *Verified by* `test_list_sites_projects_each_site_with_its_location_and_status`, `test_list_sites_distinguishes_an_unknown_study_from_one_without_sites`, `test_stored_sites_are_listed_nearest_first_then_unknown_distance`, `test_pages_follow_the_distance_order`.
+    * **Privacy.** `StudySiteService` (`app/services/study_site_service.py`) logs counts only, and the response never echoes the patient's location. No AI provider is called. *Verified by* `test_site_listing_logs_no_patient_location` (seen to fail with the patient's zip code added to the log).
+    * **Accepted limitations.**
+      * Distances are computed in Python over all of a trial's sites. That is fine at hundreds of sites per trial; US-3.3 will need a batched read across trials.
+      * A patient with a zip code but no coordinates counts as "location unknown". Geocoding would send the patient's location to an outside service.
+      * Distances are accurate to a few miles only. ClinicalTrials.gov places each site at its city's centre point, not its street address: in a live test, a Boston site in the patient's own neighbourhood measured 2.7 mi. This is fine for the 100-mile default but misleading at a radius under about 10 miles.
+  * **Decisions** (2026-12-07):
+    * The radius is 100 miles by default and at most 500 (Open Decision 1).
+    * "Recruiting" means `RECRUITING` only. Sites not yet recruiting or enrolling by invitation are counted in `not_recruiting_count` and listed with `recruiting_only=false`.
+    * The route lives under the trial (`/studies/{nct_id}/sites`), with the patient as the reference point; US-3.3 and US-3.4 call the service directly.
+    * Nothing is stored or audited: the listing is a read, and the decisions made from it are audited by US-3.3 and US-3.4.
 
 * **US-3.3: Screen the Patient Registry for One Trial**
   * **Status:** Planned · **Depends on:** US-2.4, US-3.2
