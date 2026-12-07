@@ -261,7 +261,7 @@ alembic check                 # confirms there is no drift between models and mi
 | 4 | LangGraph HITL workflow, multi-turn Co-Pilot, MCP tool server | Planned |
 | 5 | PII scrubber, two-pane Streamlit UI, GitHub Actions CI, Docker and AWS ECS/Fargate deployment, demo video | Planned |
 
-The user stories and acceptance criteria are in [user-stories.md](user-stories.md). Decisions that span several stories, the open questions between them, and deferred work are in [decisions.md](decisions.md). Evidence from live runs of the eligibility model is in [model-evaluations.md](model-evaluations.md).
+The user stories and acceptance criteria are in [user-stories.md](user-stories.md). Decisions that span several stories and the open questions between them are in [cross-story-decisions.md](cross-story-decisions.md); deferred work closes the user stories. Evidence from live runs of the eligibility model is in [model-evaluations.md](model-evaluations.md).
 
 ---
 
@@ -281,7 +281,7 @@ clinical-trial-matcher/
 │   ├── agents/               # LangGraph (Phase 4)
 │   ├── routers/              # Thin APIRouters
 │   └── data/                 # Synthetic scenario fixtures
-├── docs/                     # README, architecture diagram, user stories, decision log, code tour
+├── docs/                     # README, architecture diagram, user stories, cross-story decisions, code tour
 ├── evals/                    # Test suite
 ├── ui/                       # Streamlit reviewer UI (Phase 5)
 ├── docker-compose.yml

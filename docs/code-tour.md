@@ -55,7 +55,7 @@ The router function is one line. FastAPI has already validated the body against 
 ### 3. Dependency injection assembles the service
 **[app/core/dependencies.py](../app/core/dependencies.py)** · `EligibilityServiceDep`, `ClinicalActorContextDep`
 
-`get_eligibility_service()` builds the service from four repositories and the LLM reasoner. Every repository receives the same session through `DbSessionDep`, so the whole request is **one transaction**. `ClinicalActorContextDep` reads `X-Actor-ID` and `X-Actor-Role`. A clinical action with no identified actor is a `422`, because every evaluation must be attributable to a person (decisions.md D-5).
+`get_eligibility_service()` builds the service from four repositories and the LLM reasoner. Every repository receives the same session through `DbSessionDep`, so the whole request is **one transaction**. `ClinicalActorContextDep` reads `X-Actor-ID` and `X-Actor-Role`. A clinical action with no identified actor is a `422`, because every evaluation must be attributable to a person (cross-story-decisions.md D-5).
 
 *Why private factories:* routers see only `*ServiceDep` aliases, so they cannot reach a repository or client directly. Tests swap the private `_get_*_client` factories for fakes.
 
@@ -78,7 +78,7 @@ Read this file's module docstring first. The method:
 ### 6. The hard rules run first
 **[app/domain/eligibility_prefilter.py](../app/domain/eligibility_prefilter.py)** · `evaluate_prefilter`
 
-The rules check recruiting status, age and sex against plain records (`PatientClinicalContext`, `StudyEvaluationRecord`), never ORM rows. A missing age or sex is reported as a *gap*, not an exclusion (decisions.md D-2).
+The rules check recruiting status, age and sex against plain records (`PatientClinicalContext`, `StudyEvaluationRecord`), never ORM rows. A missing age or sex is reported as a *gap*, not an exclusion (cross-story-decisions.md D-2).
 
 *Why in `domain/`:* the import guardrail proves this code can never touch the database, the network or an LLM, and it is the **only** implementation of these rules (D-1). Retrieval (`app/domain/candidate_trials.py`) reuses it rather than repeating it.
 
@@ -155,6 +155,6 @@ The validator in stop 8 is tested in `evals/test_llm_clinical_reasoner.py`, besi
 
 ## Where to go next
 
-- **[decisions.md](decisions.md):** the rules that span stories, and why.
+- **[cross-story-decisions.md](cross-story-decisions.md):** the rules that span stories, and why.
 - **[user-stories.md](user-stories.md):** for any feature, the acceptance criteria, the enforcing module and the tests that prove it.
 - **[CLAUDE.md](../CLAUDE.md):** coding conventions. Several are enforced by `evals/test_architecture_guardrails.py`, so read it before your first change.

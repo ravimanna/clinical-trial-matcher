@@ -16,7 +16,8 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 * **Acceptance Criteria**: observable behaviour, written from clinical and regulatory need rather than from what the code happens to do, in Given/When/Then where it helps. They are UI- and API-agnostic: endpoints, HTTP status codes, enum values and error codes belong in Implementation & Guardrails. Criteria tagged **[Safety]**, **[Compliance]**, **[Privacy]** or **[Security]** are non-negotiable domain constraints. A criterion marked **(Not yet met)** is a requirement the current code does not satisfy.
 * **Implementation & Guardrails**: traceability only, one bullet per safeguard: what enforces it and where (a public module or service), why in one clause or a decision reference (D-n), and *Verified by* its decisive tests: the one that fails when the safeguard is removed (noted "seen to fail") and any negative control, usually one to three. Edge-case tests stay in the test files. A **Contract** bullet gives the endpoint, DTO names and status codes, and **Accepted limitations** close the section. Private helpers, call order (unless the order is the rule), field lists and history live in the code, under **Decisions**, or nowhere. `evals/test_user_stories.py` fails if a *Verified by* test no longer exists, or if an implemented story names an `app/`, `evals/` or `alembic/` path that does not exist.
 * **Open Decisions**: places where the current behaviour and the clinical or regulatory view disagree, each with a proposal. They are resolved by changing the code or by promoting the behaviour to an acceptance criterion, never by leaving them open indefinitely. Once resolved, each becomes a dated line under **Decisions** recording what changed and why, linking to [model-evaluations.md](model-evaluations.md) when live-model evidence drove it.
-* **Cross-story decisions** live in [decisions.md](decisions.md): rules that bind two or more stories, open questions shared between stories, and deferred work with the trigger to revisit it. A story's **Decisions** keep the detail; the log keeps one line of rule and reason, and points back here. A new story must comply with every accepted entry there or supersede it explicitly.
+* **Decisions**: dated one-liners recording why the story is the way it is, for anything someone could plausibly undo without knowing the reason: an incident or reversal, a rejected alternative, a deliberate exception to a D-n rule, or a deferral with its revisit trigger. Constants, the contract and refactor history are not decisions; they live in the code, Implementation & Guardrails or git.
+* **Cross-story decisions** live in [cross-story-decisions.md](cross-story-decisions.md): rules that bind two or more stories, and open questions shared between stories. Postponed work, with the trigger to revisit each item, is under [Deferred Work](#deferred-work) at the end of this file. A story's **Decisions** keep the detail; the log keeps one line of rule and reason, and points back here. A new story must comply with every accepted entry there or supersede it explicitly.
 
 ### Personas
 * **Clinical Coordinator:** pre-screens patients for trials day to day and prepares referrals.
@@ -63,7 +64,6 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Bound parameters hidden at the source.** The engine keeps bound parameters out of database errors; a driver message can still quote a value, so the formatter remains the guarantee. *Verified by* `test_engine_hides_bound_parameters_in_errors`.
     * **Accepted limitation.** Each feature that logs clinical context proves its own lines are clean (e.g. US-2.3, US-2.4); nothing checks a new feature's logs automatically.
   * **Decisions** (2026-12-04):
-    * Unexpected failures are logged by type and stack frames, without messages, except on a developer's own machine.
     * Third-party loggers are capped regardless of `DEBUG`: in the first live run, `DEBUG=true` wrote every patient chart sent to OpenAI to stdout through the SDK's logger.
 
 * **US-0.1b: One Predictable Error Format for Every Failure**
@@ -105,7 +105,6 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Accepted limitation.** Migration downgrades are not exercised by any test.
   * **Decisions** (2026-12-04):
     * `ENVIRONMENT` and `DATABASE_URL` are required in every environment, local included: a forgotten `ENVIRONMENT` is exactly the case nothing else can detect.
-    * The dev database is bound to loopback.
   * **Open Decisions:**
     1. **Readiness probe.** `/health` is liveness only and never touches the database. A deployment (US-5.3b) also needs a readiness check for database connectivity and migration head. *Proposed:* add it in US-5.3b.
 
@@ -194,7 +193,6 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
       * Two concurrent ingestions inserting the same new hospital can collide on its unique key (follow-up: `INSERT … ON CONFLICT`).
       * Site contacts are real staff names and emails from the public registry, kept in the immutable `STUDY_INGESTED` snapshot and never erasable; they are never sent to the model or logged.
   * **Decisions** (2026-12-04):
-    * The Overview states that the system holds public professional contact details for trial sites.
     * Facility backfills write no audit entry of their own: the source payload is in the `STUDY_INGESTED` snapshot (D-6). Revisit if facilities become editable.
 
 * **US-1.4: Browse the Trial Catalog and Site Directory**
@@ -211,8 +209,6 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **Implementation & Guardrails:**
     * **Contract.** `GET /api/v1/studies` (paged `StudySummaryRead`, most recently synced first), `GET /api/v1/studies/{nct_id}` (`StudyDetailRead` with every site; unknown → `404`) and `GET /api/v1/facilities` (paged `FacilityRead`, optional `state` / `city`). Lists follow the shared pagination contract (CLAUDE.md §1) and summaries never load sites. *Verified by* `test_list_studies_paginates_most_recently_synced_first`, `test_list_studies_does_not_load_sites`, `test_get_study_returns_nested_facilities`, `test_list_facilities_filters_case_insensitively_and_trimmed`.
     * **Trial ID bounds.** `{nct_id}` uses the shared `NctIdPath` alias (`app/routers/params.py`), so a malformed or oversized ID is `422`, as in eligibility. *Verified by* `test_get_study_rejects_malformed_nct_id_as_invalid_input` (seen to fail without the bounds).
-  * **Decisions** (2026-12-04):
-    * Malformed trial IDs are invalid input, not "not found".
 
 * **US-1.5: Append-Only, Tamper-Evident Audit Ledger**
   * **Status:** Implemented · **Depends on:** US-0.2b
@@ -236,8 +232,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
       * Attribution changes to version-1 entries are not detectable.
       * A downgrade past migration `0006` leaves version-2 entries unverifiable.
   * **Decisions** (2026-12-04):
-    * Migration `0006` added application-clock timestamps, an insertion sequence, version-2 full-entry digests and the append-only trigger.
-    * A hash chain is deferred: it needs serialized writes across all producers. Revisit before any real regulated use.
+    * A hash chain is deferred because it needs serialized writes across all producers ([Deferred Work](#deferred-work)).
 
 * **US-1.6: Inspect the Audit Trail With Live Integrity Checks**
   * **Status:** Implemented · **Depends on:** US-1.5
@@ -361,7 +356,8 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * A worked prompt example completes that fix; a restructure of the whole prompt shifted other answers and was reverted, so the prompt is edited only with the known-hard set run before and after ([E-11](model-evaluations.md#e-11-a-worked-example-fixes-trastuzumab-a-prompt-restructure-shifts-answers)).
     * Placeholder bullets ("None", "N/A") are no longer numbered: NCT06603597's "* None" exclusion section became a criterion the model could only answer as unknown, giving a Potentially Eligible with no flag ([E-12](model-evaluations.md#e-12-live-patient-search-a-reused-misreading-and-a-placeholder-criterion-synth-pt-001)). The coverage cap still holds such trials below Eligible, now flagged; letting a trial that publishes no exclusions be Eligible was considered and not adopted.
     * `REASONING_CONTRACT_VERSION` is now `3`, so batches re-judge verdicts made before the trastuzumab example. It reverses E-11's choice not to bump: no verdict changed, but a reused match still showed reviewers trastuzumab read as an ADC (seen live in a US-3.4 search, [E-12](model-evaluations.md#e-12-live-patient-search-a-reused-misreading-and-a-placeholder-criterion-synth-pt-001)).
-    * **Open:** the model's own overall verdict is only ever lowered, so an Ineligible claim with no violated clause stands. Not yet observed live.
+  * **Open Decisions:**
+    1. **Unsupported Ineligible.** The model's own overall verdict is only ever lowered, so an Ineligible claim with no violated clause stands. Not yet observed live. *Proposed:* track it in the known-hard set ([E-6](model-evaluations.md#e-6-the-known-hard-set)) and derive Ineligible only from a violated clause if it appears.
 
 * **US-2.4: Evaluate and Record a Patient–Trial Eligibility Assessment**
   * **Status:** Implemented · **Depends on:** US-1.5, US-2.2, US-2.3
@@ -387,7 +383,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Given** saved results, **when** I list them, **then** I can filter by patient, trial and verdict, page through them, and see the verdict, missing-workup flags, staleness, review state and evaluation time without the full clause detail.
     * **Out of scope:** matching one patient across many trials (US-3.4) and one trial across many patients (US-3.3).
   * **Implementation & Guardrails:**
-    * **Contract.** `POST /api/v1/eligibility/evaluate` (`EligibilityEvaluateRequest` → `TrialMatchRead`), `GET /api/v1/eligibility/matches` (paged `TrialMatchSummaryRead`) and `GET /api/v1/eligibility/matches/{match_id}` (`TrialMatchDetailRead`). Unknown patient, trial or match → `404`; malformed ID or missing `X-Actor-ID` → `422`; AI provider failure or no API key → `502` with the US-2.3 codes. Audited as `MATCH_EVALUATED`. *Verified by* `test_evaluate_returns_match_and_audits_actor_with_default_coordinator_role`, `test_malformed_request_is_422`, `test_list_filters_matches`.
+    * **Contract.** `POST /api/v1/eligibility/evaluate` (`EligibilityEvaluateRequest` → `TrialMatchRead`), `GET /api/v1/eligibility/matches` (paged `TrialMatchSummaryRead`) and `GET /api/v1/eligibility/matches/{match_id}` (`TrialMatchDetailRead`). Unknown patient, trial or match → `404`; malformed ID or filter, or missing `X-Actor-ID` → `422`; AI provider failure or no API key → `502` with the US-2.3 codes. Audited as `MATCH_EVALUATED`. *Verified by* `test_evaluate_returns_match_and_audits_actor_with_default_coordinator_role`, `test_malformed_request_is_422`, `test_list_filters_matches`, `test_list_rejects_invalid_filters`.
     * **Attribution** (D-5). `ClinicalActorContextDep` requires `X-Actor-ID`, with no `system` fallback, until real authentication replaces the headers. *Verified by* `test_evaluate_without_actor_id_is_422_and_writes_nothing`.
     * **One decision path** (D-1, D-11). `MatchEvaluationService` (`app/services/match_evaluation_service.py`) decides without writing, then records the match and its audit entry; the verdict rules live in `app/domain/eligibility_verdict.py`. The model runs only when the hard rules pass (or `force_llm`) and criteria text exists, and the audit reason says why it did not. *Verified by* `test_prefilter_failure_skips_llm_and_audits_deterministic_ineligible`, `test_trial_without_criteria_text_skips_llm_and_is_never_eligible`.
     * **Hard rules win, and the order is the rule** (D-3). Missing-demographic flags are applied first, so the US-2.3 cap holds; a recorded-fact exclusion then forces Ineligible; the result is never re-validated, which would lift that Ineligible. *Verified by* `test_force_llm_with_exclusion_and_missing_data_stays_ineligible`, `test_finalize_caps_missing_data_before_holding_the_exclusion` (both seen to fail with the steps swapped).
@@ -403,9 +399,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **Decisions** (2026-12-04):
     * Clinical evaluations require an identified actor; previously they were audited as `system`.
     * `is_stale` and `review_status` were added early, so sign-off (US-4.2) needs no contract change.
-    * Malformed match-list filters are `422`, as in the evaluate request.
-    * Chart and trial versions are referenced from the audit ledger rather than copied (D-7, migrations `0008`/`0009`), for every evaluation; matches stored earlier are not backfilled.
-    * The evaluated criteria and their text digest are stored on each match (migration `0007`); earlier matches keep an empty list.
+    * Matches stored before migrations `0007`–`0009` are not backfilled: they have an empty criteria list and no input references (D-7).
     * The pure verdict rules moved to `app/domain/`; a fuller split was reverted as premature until a second caller existed (D-11), which US-3.3 later provided.
 
 ---
@@ -438,10 +432,8 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
       * No vector index; paging happens in Python. Add an HNSW index and SQL paging when the catalog grows.
       * Nothing triggers the refresh automatically (O-1): affected trials stay listed but unranked until an operator runs it.
   * **Decisions** (2026-12-06):
-    * Embeddings are computed during ingestion, in one batched call; an outage leaves the trial unranked, and the refresh endpoint covers existing and failed trials.
-    * Vectors live in their own table, `study_criteria_embeddings` (migration `0010`), replacing the never-populated `studies.criteria_embedding` column.
-    * Vector writes are not audited, a deliberate exception (D-6): a vector is derived, rebuildable retrieval state and never shown as evidence.
-    * Nothing about a search is stored; decisions made from the list are audited by US-2.4 and US-3.4.
+    * Embeddings are computed at ingestion rather than at search time, so a search never waits on the provider; an outage leaves the trial unranked until the refresh.
+    * Neither vectors nor searches are audited (D-6): a vector is rebuildable retrieval state, never evidence, and decisions made from the list are audited by US-2.4 and US-3.4.
     * The embedded text is the title, conditions and criteria, so trials without criteria text can still be ranked.
 
 * **US-3.2: Nearest Recruiting Sites Within a Chosen Distance**
@@ -472,10 +464,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
       * The registry publishes no street address, so a site is at best at its zip code's centre (~1–2 mi in cities).
       * Non-US sites, zip codes that are not Census ZCTAs, and every site before the first refresh are measured from their city's centre.
   * **Decisions** (2026-12-07):
-    * Radius 100 miles by default, 500 at most.
     * "Recruiting" means `RECRUITING` only; other sites are counted and listed with `recruiting_only=false`.
-    * The route lives under the trial, with the patient as the reference point; US-3.3 and US-3.4 call the service directly.
-    * Nothing is stored or audited: the listing is a read, and decisions made from it are audited by US-3.3 and US-3.4.
     * Zip-code centres come from the public-domain Census Gazetteer, stored locally (migration `0011`) so no location is sent out; they are reference data and not audited.
     * The zip-code refresh is run by hand, about yearly; ZCTA boundaries are fixed until the 2030 census.
 
@@ -508,12 +497,10 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
       * Large registries need several runs, and the shortlist is not paged.
       * Patient vectors are recomputed on every capped run, in bounded concurrent batches (`app/clients/embedding_client.py`). *Verified by* `test_batches_run_concurrently_within_the_bound_and_keep_input_order` (seen to fail both unbounded and sequential).
   * **Decisions** (2026-12-07):
-    * Limits: 20 new evaluations per run by default, 50 at most, 5 concurrent model calls (D-13); the cap counts stored evaluations, so it bounds writes as well as cost.
+    * The cap counts stored evaluations, not model calls, so it bounds writes as well as cost (D-13).
     * Excluded patients are counted, with their IDs, in the run's audit entry rather than stored as matches; the run itself lives only in the audit ledger (no table, no migration).
-    * The criteria list stays copied on every match; a shared criteria table waits for thousands of matches per trial or a background job.
-    * The decide-then-record path moved into `MatchEvaluationService`, as D-11 scheduled; the OpenAPI document diffed identical.
     * Patient vectors are recomputed rather than stored: storing them would add an unaudited, partly invertible copy of clinical data for a saving of under a cent per run. Candidates are embedded only when they outnumber the cap.
-    * Reuse requires the configured model, so switching `OPENAI_ELIGIBILITY_MODEL` re-judges stored AI verdicts; a prompt change alone does not, only a new reasoning contract version does.
+    * Reuse requires the configured model ([D-15](cross-story-decisions.md#d-15-eligibility-reasoning-uses-gpt-4o)); a prompt change alone does not re-judge ([Deferred Work](#deferred-work)).
 
 * **US-3.4: Find a Patient's Best-Matching Trials**
   * **Status:** Implemented · **Depends on:** US-2.4, US-3.1, US-3.2
@@ -542,11 +529,10 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
       * A search and a screening storing the same pair at once hold different locks; the later fails on the unique pair and writes nothing.
       * The audit entry does not name hard-rule-excluded trials; they follow from the audited chart and trial versions.
   * **Decisions** (2026-12-07):
-    * Limits: 10 new evaluations per search by default, 50 at most, as proposed; 3 nearest sites per result.
     * The field is `max_trials`, not `top_k`: like `max_candidates` it caps new evaluations, and reused results are listed beyond it.
     * Ineligible verdicts are counted, not listed, as in US-3.3; `GET /eligibility/matches` lists them.
     * A per-patient lock, not per-trial locks: waiting minutes behind a screening is worse at the point of care than a rare failed request.
-    * Retrieval and the concurrent fan-out were factored out for this second caller (D-11); the OpenAPI document of existing endpoints diffed identical. The search lives only in the audit ledger (no migration).
+    * The search lives only in the audit ledger, like a screening run: no table.
 
 ---
 
@@ -617,3 +603,22 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **So that** I can evaluate the architecture and live product in minutes.
   * **Acceptance Criteria:**
     * Multi-stage `Dockerfile` and `docker-compose.yml` launch `db`, `api` (auto-migrating via Alembic), and `ui` cleanly, and `README.md` features the Mermaid diagram, CI badge, and 90-second demo video (`docs/demo_script.md`).
+
+---
+
+## Deferred Work
+
+Work postponed on purpose, each item with the trigger to revisit it and the stories it affects.
+
+| Deferred | Revisit when | Recorded in |
+|---|---|---|
+| Hash-chaining ledger entries, so deletions are detectable | Before any real regulated use | US-1.5 |
+| Checking that quoted evidence exists in the chart | Citation-fidelity eval in US-5.3a | US-2.3 |
+| PII scrubber in front of the AI provider | Before free-text notes enter the chart (US-5.1) | US-2.3 |
+| Content-addressed criteria table instead of a copy per match | A trial holds thousands of matches, or screening moves to a background job (re-deferred 2026-12-07: at most 50 copies per run) | US-2.4, US-3.3 |
+| Vector index and SQL-side paging | The catalog outgrows in-Python ranking | US-3.1 |
+| Stored patient vectors, refreshed when the chart changes (own table, not audited, as D-6 allows) | The registry reaches a few thousand screening candidates, or US-3.4 shows per-search patient embedding is a bottleneck | US-3.3 |
+| A digest of the prompt on each match, required for batch reuse (today only `REASONING_CONTRACT_VERSION` invalidates stored AI verdicts, so a prompt change alone does not) | A prompt change that alters answers, or prompts changing more than occasionally | US-2.3, US-3.3 |
+| Geocoding patients who have a zip code but no coordinates | Never by an outside service: it would send patient location | US-3.2 |
+| `INSERT … ON CONFLICT` for concurrent facility upserts | Ingestion runs concurrently (O-1) | US-1.3 |
+| Readiness probe (database connectivity and migration head) | Deployment (US-5.3b) | US-0.2a |

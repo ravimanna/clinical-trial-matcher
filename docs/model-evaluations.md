@@ -1,6 +1,6 @@
 # Model Evaluations
 
-Evidence from live runs of the eligibility model: what was observed, how it was measured, and what changed because of it. Each entry is dated and never rewritten; a later finding gets a new entry. The rules these findings led to are stated once, in the stories' Implementation & Guardrails ([user-stories.md](user-stories.md)) or the [decision log](decisions.md); this file keeps the evidence behind them.
+Evidence from live runs of the eligibility model: what was observed, how it was measured, and what changed because of it. Each entry is dated and never rewritten; a later finding gets a new entry. The rules these findings led to are stated once, in the stories' Implementation & Guardrails ([user-stories.md](user-stories.md)) or the [decision log](cross-story-decisions.md); this file keeps the evidence behind them.
 
 All runs use synthetic patients and public ClinicalTrials.gov records. Live checks run only on request (`pytest -m live`); the default suite never calls a model.
 

@@ -3,8 +3,8 @@
 Safety, compliance and privacy acceptance criteria cite the tests that prove them and the modules
 that enforce them. Renaming or deleting either would otherwise silently orphan the criterion,
 leaving the document claiming a guarantee that nothing checks any more. The same holds for the
-cross-story decision log (docs/decisions.md), which points back at stories, and the code tour
-(docs/code-tour.md), which walks newcomers through named files and functions.
+cross-story decisions (docs/cross-story-decisions.md), which point back at stories, and the
+code tour (docs/code-tour.md), which walks newcomers through named files and functions.
 """
 
 import ast
@@ -13,11 +13,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 USER_STORIES = PROJECT_ROOT / "docs" / "user-stories.md"
-DECISIONS = PROJECT_ROOT / "docs" / "decisions.md"
+CROSS_STORY_DECISIONS = PROJECT_ROOT / "docs" / "cross-story-decisions.md"
 CODE_TOUR = PROJECT_ROOT / "docs" / "code-tour.md"
 MODEL_EVALUATIONS = PROJECT_ROOT / "docs" / "model-evaluations.md"
 # Docs whose paths and story references must exist (the stories themselves are checked above).
-SUPPORTING_DOCS = (DECISIONS, CODE_TOUR, MODEL_EVALUATIONS)
+SUPPORTING_DOCS = (CROSS_STORY_DECISIONS, CODE_TOUR, MODEL_EVALUATIONS)
 EVALS_DIR = PROJECT_ROOT / "evals"
 
 _VERIFIED_BY_MARKER = "*Verified by*"
@@ -172,12 +172,12 @@ def test_traceability_guardrail_flags_a_missing_test() -> None:
     assert find_orphaned_citations(document, {"test_present"}) == ["test_renamed_away"]
 
 
-def test_decision_log_and_code_tour_name_only_existing_paths() -> None:
+def test_cross_story_decisions_and_code_tour_name_only_existing_paths() -> None:
     for doc in SUPPORTING_DOCS:
         assert find_missing_doc_paths(doc.read_text(encoding="utf-8"), PROJECT_ROOT) == [], doc.name
 
 
-def test_decision_log_and_code_tour_cite_only_existing_stories() -> None:
+def test_cross_story_decisions_and_code_tour_cite_only_existing_stories() -> None:
     known = story_ids(USER_STORIES.read_text(encoding="utf-8"))
     for doc in SUPPORTING_DOCS:
         assert find_unknown_story_references(doc.read_text(encoding="utf-8"), known) == [], doc.name
@@ -187,9 +187,9 @@ def test_code_tour_stops_name_only_existing_symbols() -> None:
     assert find_missing_tour_symbols(CODE_TOUR.read_text(encoding="utf-8"), PROJECT_ROOT) == []
 
 
-def test_decision_log_and_code_tour_give_the_checks_something_to_check() -> None:
+def test_cross_story_decisions_and_code_tour_give_the_checks_something_to_check() -> None:
     # Guards the three checks above against passing vacuously if a format drifts.
-    decisions = DECISIONS.read_text(encoding="utf-8")
+    decisions = CROSS_STORY_DECISIONS.read_text(encoding="utf-8")
     tour = CODE_TOUR.read_text(encoding="utf-8")
     assert len(set(_STORY_REFERENCE.findall(decisions))) >= 15
     assert len(set(_ANY_PATH.findall(tour))) >= 15

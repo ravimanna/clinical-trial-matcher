@@ -1,8 +1,9 @@
-# Decision Log
+# Cross-Story Decisions
 
 This log records decisions that bind **more than one story**. Each entry is one rule, the reason for it, and the stories that apply it. The full detail stays with the stories in [user-stories.md](user-stories.md): enforcing modules, *Verified by* tests, and dated history.
 
 **How to use this log**
+* Deferred work, with the trigger to revisit each item, is listed in [user-stories.md › Deferred Work](user-stories.md#deferred-work).
 * Add an entry only when a decision constrains two or more stories, or a story that has not been built yet. A decision that touches one story stays under that story's **Decisions**.
 * Do not rewrite an entry once accepted. To change one, add a new entry and mark the old one *Superseded by D-n*, so the reason for the original rule is never lost.
 * A new story must comply with every **Accepted** entry or supersede it explicitly.
@@ -155,20 +156,3 @@ Nothing refreshes trials, sites or embeddings automatically. A trial that stops 
 
 `is_stale` compares timestamps only, so any re-sync marks a match stale, even one where only a site changed. Once O-1 runs nightly, every match would turn stale every night.
 *Proposed:* compare the trial facts and `evaluated_criteria_sha256` recorded on the match with the current trial.
-
----
-
-## Deferred, with a revisit trigger
-
-| Deferred | Revisit when | Recorded in |
-|---|---|---|
-| Hash-chaining ledger entries, so deletions are detectable | Before any real regulated use | US-1.5 |
-| Checking that quoted evidence exists in the chart | Citation-fidelity eval in US-5.3a | US-2.3 |
-| PII scrubber in front of the AI provider | Before free-text notes enter the chart (US-5.1) | US-2.3 |
-| Content-addressed criteria table instead of a copy per match | A trial holds thousands of matches, or screening moves to a background job (re-deferred 2026-12-07: at most 50 copies per run) | US-2.4, US-3.3 |
-| Vector index and SQL-side paging | The catalog outgrows in-Python ranking | US-3.1 |
-| Stored patient vectors, refreshed when the chart changes (own table, not audited, as D-6 allows) | The registry reaches a few thousand screening candidates, or US-3.4 shows per-search patient embedding is a bottleneck | US-3.3 |
-| A digest of the prompt on each match, required for batch reuse (today only `REASONING_CONTRACT_VERSION` invalidates stored AI verdicts, so a prompt change alone does not) | A prompt change that alters answers, or prompts changing more than occasionally | US-2.3, US-3.3 |
-| Geocoding patients who have a zip code but no coordinates | Never by an outside service: it would send patient location | US-3.2 |
-| `INSERT … ON CONFLICT` for concurrent facility upserts | Ingestion runs concurrently (O-1) | US-1.3 |
-| Readiness probe (database connectivity and migration head) | Deployment (US-5.3b) | US-0.2a |
