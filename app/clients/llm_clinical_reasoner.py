@@ -1,7 +1,9 @@
 """OpenAI structured-output client for clause-by-clause eligibility reasoning (US-2.3).
 
-The model's reply is parsed straight into `TrialClinicalAssessment`, whose validator applies the
-deterministic clinical-safety guardrail, so no unchecked LLM verdict ever leaves this module.
+The model answers a fact per clause ("does the chart show what this criterion describes?") in
+`ClinicalAssessmentResponse`; it never decides whether that helps or hurts. `to_assessment()`
+derives each clause's status from the criterion's direction, and `TrialClinicalAssessment`'s
+validator applies the clinical-safety guardrail, so no unchecked LLM verdict leaves this module.
 
 Failures map to the shared OpenAI taxonomy (`app/clients/openai_errors.py`); here an invalid
 response means a refusal, truncation, or output that fails the schema.
@@ -29,13 +31,16 @@ from app.schemas.eligibility import (
     CLAUSE_COVERAGE_FLAGS,
     CRITERIA_NOT_NUMBERED_FLAG,
     NOT_DOCUMENTED_EVIDENCE,
+    REASONING_CONTRACT_VERSION,
     ClauseEvaluation,
+    ClinicalAssessmentResponse,
     CriterionItem,
     EligibilityStatus,
     PatientClinicalContext,
     TrialClinicalAssessment,
     TrialCriteriaContext,
     criteria_not_evaluated_flag,
+    normalized_criterion_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,19 +62,34 @@ Instructions:
 2. For each clause, cite the exact chart evidence in patient_evidence (e.g. "lab_results:
    Hemoglobin 13.1 g/dL", "biomarkers: HER2 POSITIVE", "ecog_performance_status: 1"). If the
    chart has nothing relevant, write exactly "{NOT_DOCUMENTED_EVIDENCE}".
-3. Status per clause:
-   - SATISFIED: inclusion clause met, or exclusion clause clearly not met, per the chart.
-   - VIOLATED: inclusion clause clearly not met, or exclusion clause met, per the chart.
-   - UNKNOWN_NEEDS_LABS: the deciding lab, imaging, test, or history is absent from the chart.
-   SATISFIED and VIOLATED require cited chart evidence. A clause whose evidence is
-   "{NOT_DOCUMENTED_EVIDENCE}" is always UNKNOWN_NEEDS_LABS (it is corrected to that if not).
-4. For every UNKNOWN_NEEDS_LABS clause, add a short name of the missing item to
+   Only the patient's chart is evidence about the patient. The trial's title, conditions and
+   study drug describe the trial, never the patient's history. Judge a recorded medication as
+   the drug it names, not as a related drug: "trastuzumab" is an unconjugated antibody, not the
+   antibody-drug conjugates trastuzumab deruxtecan or trastuzumab emtansine, so a chart listing
+   only "trastuzumab" does not show prior treatment with an antibody-drug conjugate.
+3. patient_meets_condition per clause answers ONE question: does the chart show the patient has,
+   or meets, exactly what criterion_text describes?
+   - YES: the chart shows it. NO: the chart shows it is not so. UNKNOWN: the deciding lab,
+     imaging, test, or history is absent from the chart.
+   NO includes a chart that records something incompatible with the criterion: for "Must have
+   documented non-small cell lung cancer" and a chart whose cancer is colon cancer, answer NO
+   and cite the colon cancer. A test or result that was never recorded is still UNKNOWN, never
+   NO: for "Must have an EGFR mutation" and a chart with no EGFR result, answer UNKNOWN.
+   Answer about the text as written, the same way for inclusion and exclusion criteria. Do NOT
+   decide whether the answer helps or hurts eligibility: that is applied afterwards from
+   clause_type. Example: for the exclusion "EGFR activating mutations" and a chart reading
+   "biomarkers: EGFR NEGATIVE", the answer is NO.
+   Contrast: a criterion that asks for a KNOWN or DOCUMENTED status or result asks only that
+   the test was done, and any recorded result meets it, negative included. For "Must have a
+   known EGFR mutation status" and the same chart, "EGFR NEGATIVE", the answer is YES.
+   YES and NO require cited chart evidence. A clause whose evidence is
+   "{NOT_DOCUMENTED_EVIDENCE}" is always UNKNOWN (it is treated as that if not).
+4. For every UNKNOWN clause, add a short name of the missing item to
    missing_information_flags (e.g. "LVEF / Echocardiogram", "Brain MRI").
 5. Never guess, infer, or assume values that are not recorded in the chart. Absence of a record
    is not evidence of a normal result.
-6. overall_status: INELIGIBLE if any clause is VIOLATED; POTENTIALLY_ELIGIBLE if any clause is
-   UNKNOWN_NEEDS_LABS; ELIGIBLE only if every clause is SATISFIED and you evaluated at least
-   one inclusion and one exclusion clause.
+6. overall_status: your overall verdict. It is recomputed from your answers and can only be
+   lowered: any UNKNOWN answer makes it at most POTENTIALLY_ELIGIBLE.
 7. model_reported_confidence is your confidence (0.0-1.0) in overall_status.
 8. summary_rationale is two or three sentences for a clinician.
 """
@@ -77,7 +97,10 @@ Instructions:
 
 def _build_user_payload(trial: TrialCriteriaContext, patient: PatientClinicalContext) -> str:
     # Numbered items replace the raw text, never both: the model answers exactly what is checked.
-    omit = {"eligibility_criteria_raw"} if trial.criteria else {"criteria"}
+    # The title is never sent: it names the study drug, which the model read into the patient's
+    # history (plain trastuzumab taken for the "Trastuzumab Deruxtecan" conjugate under study),
+    # and nothing in it is a criterion. A neutral title removed the misreading in live runs.
+    omit = {"brief_title"} | ({"eligibility_criteria_raw"} if trial.criteria else {"criteria"})
     return json.dumps(
         {
             "trial": trial.model_dump(mode="json", exclude=omit),
@@ -87,14 +110,10 @@ def _build_user_payload(trial: TrialCriteriaContext, patient: PatientClinicalCon
     )
 
 
-def _normalized_id(criterion_id: str | None) -> str | None:
-    return criterion_id.strip().upper() if criterion_id else None
-
-
 def _unanswered(
     criteria: list[CriterionItem], clauses: list[ClauseEvaluation]
 ) -> list[CriterionItem]:
-    answered = {_normalized_id(clause.criterion_id) for clause in clauses}
+    answered = {normalized_criterion_id(clause.criterion_id) for clause in clauses}
     return [item for item in criteria if item.criterion_id not in answered]
 
 
@@ -124,7 +143,7 @@ def _merge_follow_up(
     added = [
         clause
         for clause in follow_up.clause_evaluations
-        if _normalized_id(clause.criterion_id) in asked_ids
+        if normalized_criterion_id(clause.criterion_id) in asked_ids
     ]
     first_status, flags = _model_claim(first)
     _, follow_up_flags = _model_claim(follow_up)
@@ -171,6 +190,11 @@ class LLMClinicalReasoner:
     def model(self) -> str:
         """The model that produces every assessment (persisted alongside it for provenance)."""
         return self._model
+
+    @property
+    def reasoning_version(self) -> str:
+        """The reasoning contract every assessment is produced under (persisted with it)."""
+        return REASONING_CONTRACT_VERSION
 
     async def assess(
         self, trial: TrialCriteriaContext, patient: PatientClinicalContext
@@ -261,7 +285,7 @@ class LLMClinicalReasoner:
             completion = await self._client.chat.completions.parse(
                 model=self._model,
                 messages=messages,
-                response_format=TrialClinicalAssessment,
+                response_format=ClinicalAssessmentResponse,
                 temperature=0,
             )
         except (APIConnectionError, APIStatusError) as exc:
@@ -279,7 +303,10 @@ class LLMClinicalReasoner:
         message = completion.choices[0].message
         if message.refusal or message.parsed is None:
             raise _invalid_response()
-        return message.parsed
+        try:
+            return message.parsed.to_assessment(trial.criteria)
+        except ValidationError as exc:
+            raise _invalid_response() from exc
 
 
 def _invalid_response() -> ExternalIntegrationError:

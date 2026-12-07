@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -166,3 +167,42 @@ async def test_list_never_loads_bulky_columns_or_parent_collections(
     ):
         with pytest.raises(InvalidRequestError):
             access()
+
+
+async def test_list_for_study_returns_that_trials_matches_with_their_fingerprints(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    female = await _parents(db_session, "SYNTH-PT-002", FEMALE_STUDY_NCT_ID)
+    other = await _parents(db_session, "SYNTH-PT-001", ALL_COMERS_STUDY_NCT_ID)
+    first = await _parents(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+    repository = TrialMatchRepository(db_session)
+    for patient, study in (female, other, first):
+        await repository.upsert_match(_input(patient, study, evaluated_patient_sha256="p" * 64))
+    await db_session.commit()
+    db_session.expunge_all()
+
+    matches = await repository.list_for_study(first[1].id)
+
+    assert [m.synthetic_patient.patient_id for m in matches] == ["SYNTH-PT-001", "SYNTH-PT-002"]
+    assert {m.evaluated_patient_sha256 for m in matches} == {"p" * 64}
+    with pytest.raises(InvalidRequestError):
+        _ = matches[0].clause_evaluations  # summary columns only
+
+
+async def test_lock_study_for_screening_holds_a_transaction_scoped_lock(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    _, study = await _parents(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+
+    await TrialMatchRepository(db_session).lock_study_for_screening(study.id)
+
+    held = await db_session.scalar(
+        text(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 72002 "
+            "AND objid = hashtext(:study_id)::oid AND pid = pg_backend_pid()"
+        ),
+        {"study_id": str(study.id)},
+    )
+    assert held == 1

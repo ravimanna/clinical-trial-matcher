@@ -1,49 +1,25 @@
 """Single-pair eligibility evaluation and match review (US-2.4).
 
-One evaluation: deterministic pre-filter (US-2.2) → LLM clause reasoning (US-2.3, skipped when the
-pre-filter fails unless `force_llm`, and always skipped when the trial has no criteria text) →
-final verdict (`app/domain/eligibility_verdict.py`) → upsert the pair's `TrialMatch` → append a
-`MATCH_EVALUATED` audit entry. The decision (including any LLM call) completes before the first
-write, and the upsert and the audit row share the caller's transaction, so an upstream failure
-leaves neither behind.
+One evaluation loads the pair and hands it to `MatchEvaluationService`, the decide-then-record
+path shared with cohort screening (US-3.3): the decision (including any LLM call) completes before
+the first write, and the upsert and the audit row share the caller's transaction, so an upstream
+failure leaves neither behind.
 """
 
 import logging
 import time
 import uuid
-from typing import Any, TypeVar
+from typing import TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
-from app.clients.openai_errors import not_configured as openai_not_configured
-from app.core.audit_events import (
-    AUDIT_ACTION_MATCH_EVALUATED,
-    AUDIT_ACTION_PATIENT_SEEDED,
-    AUDIT_ACTION_STUDY_INGESTED,
-    AUDIT_ENTITY_STUDY,
-    AUDIT_ENTITY_SYNTHETIC_PATIENT,
-    AUDIT_ENTITY_TRIAL_MATCH,
-)
-from app.core.clock import utc_now
 from app.core.exceptions import ResourceNotFoundError
-from app.domain.eligibility_criteria import split_eligibility_criteria
-from app.domain.eligibility_prefilter import evaluate_prefilter
-from app.domain.eligibility_verdict import (
-    FORCED_LLM_REASON,
-    LLM_REASON,
-    deterministic_assessment,
-    finalize_llm_assessment,
-)
 from app.domain.input_fingerprint import (
     changed_since_evaluation,
     criteria_text_sha256,
-    evaluated_criteria_record,
     record_sha256,
 )
-from app.models.audit_log import AuditLog
-from app.models.study import Study
-from app.models.synthetic_patient import SyntheticPatient
 from app.repositories.audit_log_repository import AuditLogRepository, verify_entry
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
@@ -51,29 +27,19 @@ from app.repositories.trial_match_repository import TrialMatchRepository
 from app.schemas.actor_context import ActorContext
 from app.schemas.eligibility import (
     EligibilityEvaluateRequest,
-    EligibilityEvaluation,
     EligibilityStatus,
     PaginatedTrialMatchesResponse,
     PatientClinicalContext,
     StudyEvaluationRecord,
-    TrialCriteriaContext,
     TrialMatchDetailRead,
     TrialMatchRead,
     TrialMatchSummaryRead,
-    TrialMatchUpsertInput,
 )
+from app.services.match_evaluation_service import MatchEvaluationService, record_from_entry
 
 logger = logging.getLogger(__name__)
 
 RecordT = TypeVar("RecordT", bound=BaseModel)
-
-
-def _record_from_entry(entry: AuditLog, model: type[RecordT]) -> RecordT | None:
-    """The record an evaluation would have used, rebuilt from an audit entry's snapshot."""
-    try:
-        return model.model_validate(entry.payload_snapshot)
-    except ValidationError:
-        return None
 
 
 class EligibilityService:
@@ -89,8 +55,11 @@ class EligibilityService:
         self._studies = study_repository
         self._matches = trial_match_repository
         self._audit = audit_log_repository
-        # None when OPENAI_API_KEY is unset: listing and pre-filter-only evaluations still work.
-        self._reasoner = reasoner
+        # The reasoner is None when OPENAI_API_KEY is unset: listing and pre-filter-only
+        # evaluations still work.
+        self._evaluations = MatchEvaluationService(
+            trial_match_repository, audit_log_repository, reasoner
+        )
 
     async def evaluate_pair(
         self, request: EligibilityEvaluateRequest, actor: ActorContext
@@ -104,9 +73,18 @@ class EligibilityService:
             raise ResourceNotFoundError(f"Study {request.nct_id} not found.")
 
         study_record = StudyEvaluationRecord.model_validate(study)
-        evaluation = await self._decide(study_record, patient, force_llm=request.force_llm)
-        result, created = await self._record(
-            evaluation, study_record, study, patient, force_llm=request.force_llm, actor=actor
+        evaluation = await self._evaluations.decide(
+            study_record,
+            PatientClinicalContext.model_validate(patient),
+            force_llm=request.force_llm,
+        )
+        result, created = await self._evaluations.record(
+            evaluation,
+            study_record,
+            study_id=study.id,
+            synthetic_patient_id=patient.id,
+            force_llm=request.force_llm,
+            actor=actor,
         )
         logger.info(
             "eligibility.evaluated",
@@ -121,88 +99,6 @@ class EligibilityService:
             },
         )
         return result
-
-    async def _decide(
-        self, study: StudyEvaluationRecord, patient: SyntheticPatient, *, force_llm: bool
-    ) -> EligibilityEvaluation:
-        """The verdict for one pair. Reads and writes nothing; may call the LLM."""
-        patient_context = PatientClinicalContext.model_validate(patient)
-        prefilter = evaluate_prefilter(study, patient_context)
-        # Without criteria text the model has nothing to judge, and an empty clause list would
-        # only ever be capped; skipping saves the call and states the real reason.
-        criteria_available = bool((study.eligibility_criteria_raw or "").strip())
-        llm_invoked = (prefilter.passed or force_llm) and criteria_available
-        if not llm_invoked:
-            assessment, reason = deterministic_assessment(
-                prefilter, criteria_available=criteria_available
-            )
-            # No model ran, so no criteria were evaluated.
-            return EligibilityEvaluation(
-                prefilter=prefilter,
-                patient_context=patient_context,
-                assessment=assessment,
-                llm_invoked=False,
-                reason_for_change=reason,
-            )
-
-        reasoner = self._require_reasoner()
-        trial = TrialCriteriaContext.model_validate(study.model_dump()).model_copy(
-            update={"criteria": split_eligibility_criteria(study.eligibility_criteria_raw)}
-        )
-        assessment = await reasoner.assess(trial, patient_context)
-        return EligibilityEvaluation(
-            prefilter=prefilter,
-            patient_context=patient_context,
-            assessment=finalize_llm_assessment(assessment, prefilter),
-            llm_invoked=True,
-            llm_model=reasoner.model,
-            reason_for_change=LLM_REASON if prefilter.passed else FORCED_LLM_REASON,
-            **evaluated_criteria_record(trial),
-        )
-
-    async def _record(
-        self,
-        evaluation: EligibilityEvaluation,
-        study_record: StudyEvaluationRecord,
-        study: Study,
-        patient: SyntheticPatient,
-        *,
-        force_llm: bool,
-        actor: ActorContext,
-    ) -> tuple[TrialMatchRead, bool]:
-        """Upsert the pair's match and append its `MATCH_EVALUATED` entry, in one transaction."""
-        # Every evaluation, hard-rule-only included, records the chart and trial versions it
-        # used: a hard-rule verdict depends on age, sex and trial status just as much.
-        input_versions = await self._input_versions(evaluation.patient_context, study_record)
-        match, created = await self._matches.upsert_match(
-            TrialMatchUpsertInput(
-                synthetic_patient_id=patient.id,
-                study_id=study.id,
-                prefilter_passed=evaluation.prefilter.passed,
-                prefilter_exclusion_reasons=[
-                    r.value for r in evaluation.prefilter.exclusion_reasons
-                ],
-                **evaluation.assessment.model_dump(mode="json"),
-                llm_model=evaluation.llm_model,
-                force_llm=force_llm,
-                evaluated_at=utc_now(),
-                evaluated_criteria=evaluation.evaluated_criteria,
-                evaluated_criteria_raw=evaluation.evaluated_criteria_raw,
-                evaluated_criteria_sha256=evaluation.evaluated_criteria_sha256,
-                **input_versions,
-            )
-        )
-        result = TrialMatchRead.model_validate(match)
-        await self._audit.log_event(
-            entity_type=AUDIT_ENTITY_TRIAL_MATCH,
-            entity_id=f"{result.patient_id}:{result.nct_id}",
-            action=AUDIT_ACTION_MATCH_EVALUATED,
-            actor_id=actor.actor_id,
-            actor_role=actor.actor_role,
-            reason_for_change=evaluation.reason_for_change,
-            payload_snapshot=result.model_dump(mode="json"),
-        )
-        return result, created
 
     async def get_match(self, match_id: uuid.UUID) -> TrialMatchDetailRead:
         """One match for review: the inputs as the evaluation saw them, and what changed since."""
@@ -242,48 +138,6 @@ class EligibilityService:
             }
         )
 
-    async def _input_versions(
-        self, patient: PatientClinicalContext, study: StudyEvaluationRecord
-    ) -> dict[str, Any]:
-        patient_entry, patient_sha = await self._version_reference(
-            patient, AUDIT_ENTITY_SYNTHETIC_PATIENT, patient.patient_id, AUDIT_ACTION_PATIENT_SEEDED
-        )
-        study_entry, study_sha = await self._version_reference(
-            study, AUDIT_ENTITY_STUDY, study.nct_id, AUDIT_ACTION_STUDY_INGESTED
-        )
-        return {
-            "evaluated_patient_audit_entry_id": patient_entry,
-            "evaluated_patient_sha256": patient_sha,
-            "evaluated_study_audit_entry_id": study_entry,
-            "evaluated_study_sha256": study_sha,
-        }
-
-    async def _version_reference(
-        self, used: BaseModel, entity_type: str, entity_id: str, action: str
-    ) -> tuple[uuid.UUID | None, str]:
-        """Point the match at the ledger entry holding the version of `used` it relied on.
-
-        The latest entry is that version unless a re-seed / re-ingest committed between reading
-        the row and this lookup; the digest comparison catches that, and the reference is then
-        left empty rather than pointing at the wrong version.
-        """
-        fingerprint = record_sha256(used)
-        entry = await self._audit.latest_event(
-            entity_type=entity_type, entity_id=entity_id, action=action
-        )
-        rebuilt = _record_from_entry(entry, type(used)) if entry is not None else None
-        if entry is None or rebuilt is None or record_sha256(rebuilt) != fingerprint:
-            logger.warning(
-                "eligibility.input_version_unreferenced",
-                extra={
-                    "reference_entity_type": entity_type,
-                    "reference_entity_id": entity_id,
-                    "reference_audit_entry_found": entry is not None,
-                },
-            )
-            return None, fingerprint
-        return entry.id, fingerprint
-
     async def _resolve_version(
         self, entry_id: uuid.UUID | None, fingerprint: str | None, model: type[RecordT]
     ) -> tuple[RecordT | None, bool]:
@@ -291,7 +145,7 @@ class EligibilityService:
         if entry_id is None:
             return None, False
         entry = await self._audit.get_event(entry_id)
-        record = _record_from_entry(entry, model) if entry is not None else None
+        record = record_from_entry(entry, model) if entry is not None else None
         if entry is None or record is None:
             return None, False
         return record, verify_entry(entry) and record_sha256(record) == fingerprint
@@ -318,8 +172,3 @@ class EligibilityService:
             limit=limit,
             offset=offset,
         )
-
-    def _require_reasoner(self) -> LLMClinicalReasoner:
-        if self._reasoner is None:
-            raise openai_not_configured()
-        return self._reasoner

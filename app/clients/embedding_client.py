@@ -4,10 +4,15 @@ Embeds any text on purpose: trial documents and patient queries must come from t
 and dimensions for their distances to mean anything. What is embedded is decided by the pure
 builders in `app/domain/candidate_trials.py`, never here.
 
+Batches are sent concurrently, at most `max_concurrent_batches` at a time, so embedding a whole
+registry of charts for cohort screening (US-3.3) costs a few round trips rather than one per
+batch.
+
 Failures map to the shared OpenAI taxonomy (`app/clients/openai_errors.py`); an invalid
 response is one whose vectors do not match the inputs in count or dimension.
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import Sequence
@@ -23,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 # OpenAI caps the tokens of one embeddings request; 16 truncated trial documents stay under it.
 EMBEDDING_BATCH_SIZE = 16
+# Decision D-13: one bound on concurrent OpenAI calls for batch work.
+MAX_CONCURRENT_BATCHES = 5
 
 
 class EmbeddingClient:
@@ -34,10 +41,12 @@ class EmbeddingClient:
         *,
         model: str | None = None,
         batch_size: int = EMBEDDING_BATCH_SIZE,
+        max_concurrent_batches: int = MAX_CONCURRENT_BATCHES,
     ) -> None:
         self._client = openai_client
         self._model = model or get_settings().OPENAI_EMBEDDING_MODEL
         self._batch_size = batch_size
+        self._max_concurrent_batches = max_concurrent_batches
 
     @property
     def model(self) -> str:
@@ -50,11 +59,7 @@ class EmbeddingClient:
             return []
         started = time.perf_counter()
         try:
-            vectors = [
-                vector
-                for start in range(0, len(texts), self._batch_size)
-                for vector in await self._embed_batch(texts[start : start + self._batch_size])
-            ]
+            vectors = [vector for batch in await self._embed_batches(texts) for vector in batch]
         except ExternalIntegrationError as exc:
             logger.warning(
                 "embeddings.failed",
@@ -75,6 +80,28 @@ class EmbeddingClient:
             },
         )
         return vectors
+
+    async def _embed_batches(self, texts: Sequence[str]) -> list[list[list[float]]]:
+        """Every batch's vectors, in batch order, with bounded concurrency.
+
+        Every batch is allowed to finish (no request is left running in the background), then the
+        first failure in batch order is raised, so the same outage always reports the same way.
+        """
+        semaphore = asyncio.Semaphore(self._max_concurrent_batches)
+
+        async def embed(batch: Sequence[str]) -> list[list[float]]:
+            async with semaphore:
+                return await self._embed_batch(batch)
+
+        batches = [
+            texts[start : start + self._batch_size]
+            for start in range(0, len(texts), self._batch_size)
+        ]
+        results = await asyncio.gather(*(embed(batch) for batch in batches), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return [result for result in results if not isinstance(result, BaseException)]
 
     async def _embed_batch(self, batch: Sequence[str]) -> list[list[float]]:
         try:

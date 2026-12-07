@@ -73,6 +73,9 @@ class TrialMatch(Base):
         ForeignKey("audit_logs.id"), nullable=True
     )
     evaluated_study_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The reasoning contract the model answered under (US-2.3); NULL when no model ran, and for
+    # matches from before 0012, when the model chose each clause's status itself.
+    reasoning_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     force_llm: Mapped[bool] = mapped_column(default=False, nullable=False)
     evaluated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False

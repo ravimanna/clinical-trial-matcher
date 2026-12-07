@@ -1,5 +1,6 @@
 """EmbeddingClient (US-3.1) against a scripted OpenAI transport: no network."""
 
+import asyncio
 import json
 import logging
 
@@ -56,7 +57,60 @@ async def test_inputs_are_sent_in_batches() -> None:
     vectors = await fake_embedding_client(transport, batch_size=2).embed_texts(["a", "b", "c"])
 
     assert len(vectors) == 3
-    assert transport.inputs == [["a", "b"], ["c"]]
+    assert sorted(transport.inputs) == [["a", "b"], ["c"]]  # sent concurrently: any order
+
+
+class _OverlapTransport:
+    """Answers each one-text batch with that text's keyword vector, tracking requests in flight.
+
+    Yields to the event loop before answering (no waiting for time), so concurrent batches
+    really overlap; `fail_on` names a text whose batch gets a 500.
+    """
+
+    def __init__(self, fail_on: str | None = None) -> None:
+        self.fail_on = fail_on
+        self.in_flight = self.peak_in_flight = 0
+
+    async def handler(self, request: httpx.Request) -> httpx.Response:
+        self.in_flight += 1
+        self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
+        try:
+            for _ in range(5):
+                await asyncio.sleep(0)
+        finally:
+            self.in_flight -= 1
+        texts = json.loads(request.content)["input"]
+        if self.fail_on in texts:
+            return openai_error_response(500, "server_error", UPSTREAM_SECRET)
+        return embedding_response([keyword_vector(text) for text in texts])
+
+
+TEXTS = ["lung", "breast", "her2", "prostate", "colorectal", "leukemia", "nsclc"]
+
+
+async def test_batches_run_concurrently_within_the_bound_and_keep_input_order() -> None:
+    overlap = _OverlapTransport()
+    client = fake_embedding_client(
+        httpx.MockTransport(overlap.handler), batch_size=1, max_concurrent_batches=3
+    )
+
+    vectors = await client.embed_texts(TEXTS)
+
+    assert vectors == [keyword_vector(text) for text in TEXTS]
+    assert overlap.peak_in_flight == 3  # concurrent, and never past the bound
+
+
+async def test_one_failed_batch_fails_the_whole_call(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="app.clients.embedding_client")
+    overlap = _OverlapTransport(fail_on="prostate")
+    client = fake_embedding_client(httpx.MockTransport(overlap.handler), batch_size=2)
+
+    with pytest.raises(ExternalIntegrationError) as caught:
+        await client.embed_texts(TEXTS)
+
+    assert caught.value.error_code == "OPENAI_UNAVAILABLE"
+    assert [r.message for r in caplog.records] == ["embeddings.failed"]
+    assert overlap.in_flight == 0  # nothing left running after the call returns
 
 
 async def test_no_texts_means_no_request() -> None:

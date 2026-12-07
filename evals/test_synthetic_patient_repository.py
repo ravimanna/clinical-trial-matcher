@@ -155,3 +155,22 @@ async def test_detail_read_after_a_list_still_loads_clinical_arrays(
 
     assert patient is not None
     assert patient.conditions == [{"display": "Breast cancer", "code": "C50.911"}]
+
+
+async def test_list_for_screening_keeps_the_location_out_of_the_chart(
+    db_session: AsyncSession,
+) -> None:
+    repository = SyntheticPatientRepository(db_session)
+    await repository.upsert_patient(_input("SYNTH-PT-902"))
+    await repository.upsert_patient(_input("SYNTH-PT-901", zip_code=None, latitude=None))
+
+    records = await repository.list_for_screening()
+
+    assert [r.chart.patient_id for r in records] == ["SYNTH-PT-901", "SYNTH-PT-902"]
+    second = records[1]
+    assert second.chart.biomarkers[0].name == "HER2"
+    assert (second.location.zip_code, second.location.latitude) == ("02115", 42.3376)
+    # The chart record is what reaches the AI provider: it must carry no location at all.
+    assert "02115" not in second.chart.model_dump_json()
+    assert "42.3376" not in second.chart.model_dump_json()
+    assert (records[0].location.zip_code, records[0].location.latitude) == (None, None)

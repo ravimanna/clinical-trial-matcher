@@ -55,3 +55,15 @@ async def test_lookup_and_delete_touch_only_the_named_studies(db_session: AsyncS
     assert set(await repository.find_by_study_ids([first, second])) == {second}
     assert await repository.find_by_study_ids([]) == {}
     await repository.delete_for_studies([])  # no-op, no error
+
+
+async def test_get_embedding_returns_the_vector_and_its_model(db_session: AsyncSession) -> None:
+    study_id = await _study_id(db_session)
+    repository = StudyCriteriaEmbeddingRepository(db_session)
+
+    assert await repository.get_embedding(study_id) is None
+    await repository.upsert_embedding(
+        study_id, embedding=keyword_vector("lung"), source_sha256="a" * 64, embedding_model="m1"
+    )
+
+    assert await repository.get_embedding(study_id) == (keyword_vector("lung"), "m1")

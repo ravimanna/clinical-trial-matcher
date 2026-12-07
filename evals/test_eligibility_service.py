@@ -33,6 +33,8 @@ from app.repositories import (
 )
 from app.schemas import (
     ActorContext,
+    ClauseStatus,
+    ClauseType,
     EligibilityEvaluateRequest,
     EligibilityStatus,
     MissingDemographic,
@@ -44,7 +46,7 @@ from app.schemas import (
     SyntheticPatientUpsertInput,
     TrialMatchRead,
 )
-from app.schemas.eligibility import CRITERIA_UNAVAILABLE_FLAG
+from app.schemas.eligibility import CRITERIA_UNAVAILABLE_FLAG, ConditionAnswer
 from app.services import EligibilityService, StudyService, SyntheticPatientService
 from evals.audit_tampering import tamper_with_snapshot
 from evals.ctgov_fakes import (
@@ -336,8 +338,15 @@ async def test_clear_match_persists_eligible_with_clause_citations(
     assert result.overall_status is EligibilityStatus.ELIGIBLE
     stored = await db_session.scalar(select(TrialMatch).execution_options(populate_existing=True))
     assert stored is not None
-    assert stored.clause_evaluations == ELIGIBLE_PAYLOAD["clause_evaluations"]
+    # Stored as scripted, plus the model's own answer the status was derived from: YES for the
+    # met inclusion criteria, NO for the absent exclusion (E1, active CNS metastases).
+    answers = ["YES", "YES", "YES", "NO"]
+    assert stored.clause_evaluations == [
+        clause | {"patient_meets_condition": answer}
+        for clause, answer in zip(ELIGIBLE_PAYLOAD["clause_evaluations"], answers, strict=True)
+    ]
     assert stored.llm_model == TEST_MODEL
+    assert stored.reasoning_version == "2"
 
 
 async def test_stored_criteria_are_numbered_for_the_reasoner(db_session: AsyncSession) -> None:
@@ -693,7 +702,7 @@ async def test_unaudited_chart_is_fingerprinted_but_left_unreferenced(
     db_session: AsyncSession, caplog: pytest.LogCaptureFixture
 ) -> None:
     # seed_eligibility_fixtures writes charts without the audit, as no production path may.
-    caplog.set_level(logging.WARNING, logger="app.services.eligibility_service")
+    caplog.set_level(logging.WARNING, logger="app.services.match_evaluation_service")
     await seed_eligibility_fixtures(db_session)
 
     result = await _evaluate_pt001(db_session)
@@ -786,7 +795,7 @@ async def test_unaudited_trial_is_fingerprinted_but_left_unreferenced(
     db_session: AsyncSession, caplog: pytest.LogCaptureFixture
 ) -> None:
     # seed_eligibility_fixtures writes the study without the audit, as no production path may.
-    caplog.set_level(logging.WARNING, logger="app.services.eligibility_service")
+    caplog.set_level(logging.WARNING, logger="app.services.match_evaluation_service")
     await seed_eligibility_fixtures(db_session)
 
     result = await _evaluate_pt001(db_session)
@@ -803,3 +812,66 @@ async def test_unaudited_trial_is_fingerprinted_but_left_unreferenced(
 async def test_unknown_match_is_not_found(db_session: AsyncSession) -> None:
     with pytest.raises(ResourceNotFoundError):
         await _service(db_session, reasoner=None).get_match(uuid.uuid4())
+
+
+# --- Reasoning contract: the model's answer is kept beside the derived status ------------------
+
+
+async def test_stored_clause_keeps_the_models_answer_beside_the_derived_status(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    result = await _evaluate_pt001(db_session)
+
+    assert result.reasoning_version == "2"
+    assert [
+        (c.clause_type, c.patient_meets_condition, c.status) for c in result.clause_evaluations
+    ] == [
+        (ClauseType.INCLUSION, ConditionAnswer.YES, ClauseStatus.SATISFIED),
+        (ClauseType.INCLUSION, ConditionAnswer.YES, ClauseStatus.SATISFIED),
+        (ClauseType.INCLUSION, ConditionAnswer.YES, ClauseStatus.SATISFIED),
+        (ClauseType.EXCLUSION, ConditionAnswer.NO, ClauseStatus.SATISFIED),
+    ]
+    (entry,) = await _audit_entries(db_session)
+    assert entry.payload_snapshot["reasoning_version"] == "2"
+    assert entry.payload_snapshot["clause_evaluations"][3]["patient_meets_condition"] == "NO"
+
+
+async def test_hard_rule_only_evaluation_records_no_reasoning_version(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+
+    result = await _service(db_session, reasoner=None).evaluate_pair(
+        _request("SYNTH-PT-006"), COORDINATOR
+    )
+
+    assert (result.llm_model, result.reasoning_version) == (None, None)
+
+
+async def test_matches_stored_before_the_change_read_back_unchanged(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    result = await _evaluate_pt001(db_session)
+    # A match as stored before the model answered facts: the clause has only a status, and no
+    # reasoning version is recorded.
+    legacy_clause = {
+        "criterion_id": "E1",
+        "clause_type": "EXCLUSION",
+        "criterion_text": "Active CNS metastases",
+        "status": "VIOLATED",
+        "patient_evidence": "imaging: brain MRI with metastases",
+    }
+    stored = await db_session.scalar(select(TrialMatch))
+    assert stored is not None
+    stored.clause_evaluations = [legacy_clause]
+    stored.reasoning_version = None
+    await db_session.commit()
+
+    detail = await _service(db_session, reasoner=None).get_match(result.id)
+
+    (clause,) = detail.clause_evaluations
+    assert clause.status is ClauseStatus.VIOLATED  # read exactly as evaluated and audited
+    assert clause.patient_meets_condition is None
+    assert detail.reasoning_version is None

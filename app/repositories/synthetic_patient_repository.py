@@ -1,4 +1,5 @@
-"""Idempotent synthetic patient upserts and directory reads (US-2.1)."""
+"""Idempotent synthetic patient upserts and directory reads (US-2.1), and the registry read
+for cohort screening (US-3.3)."""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -10,6 +11,8 @@ from sqlalchemy.orm import defer
 from app.core.clock import utc_now
 from app.models.synthetic_patient import SyntheticPatient
 from app.repositories.pagination import paginate
+from app.schemas.cohort_screening import PatientLocation, ScreeningPatientRecord
+from app.schemas.eligibility import PatientClinicalContext
 from app.schemas.synthetic_patient import SYNTHETIC_PATIENT_ID_PREFIX, SyntheticPatientUpsertInput
 
 # Arbitrary app-wide key for pg_advisory_xact_lock: serializes ID reservation across requests.
@@ -27,6 +30,11 @@ _SUMMARY_ONLY = [
         SyntheticPatient.medications,
     )
 ]
+
+# Screening reads exactly the chart columns behind PatientClinicalContext plus the location
+# columns, derived from the records so a field added there cannot silently go unread here.
+_CHART_FIELDS = tuple(PatientClinicalContext.model_fields)
+_LOCATION_FIELDS = tuple(PatientLocation.model_fields)
 
 
 def _apply_patient_fields(patient: SyntheticPatient, data: SyntheticPatientUpsertInput) -> None:
@@ -90,3 +98,29 @@ class SyntheticPatientRepository:
             limit=limit,
             offset=offset,
         )
+
+    async def list_for_screening(self) -> list[ScreeningPatientRecord]:
+        """Every registry patient's chart and location, as separate records, by patient ID.
+
+        A column projection: screening never needs the ORM entity, and the location is kept out
+        of the chart record that reaches the AI provider.
+        """
+        rows = await self._session.execute(
+            select(
+                SyntheticPatient.id,
+                *(getattr(SyntheticPatient, field) for field in _CHART_FIELDS),
+                *(getattr(SyntheticPatient, field) for field in _LOCATION_FIELDS),
+            ).order_by(SyntheticPatient.patient_id)
+        )
+        return [
+            ScreeningPatientRecord(
+                synthetic_patient_id=row.id,
+                chart=PatientClinicalContext.model_validate(
+                    {field: getattr(row, field) for field in _CHART_FIELDS}
+                ),
+                location=PatientLocation.model_validate(
+                    {field: getattr(row, field) for field in _LOCATION_FIELDS}
+                ),
+            )
+            for row in rows
+        ]

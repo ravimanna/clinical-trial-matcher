@@ -1,12 +1,18 @@
-"""Eligibility endpoints (US-2.4): evaluate one pair, list matches. HTTP transport only."""
+"""Eligibility endpoints: evaluate one pair and list matches (US-2.4), screen the registry for one
+trial (US-3.3). HTTP transport only."""
 
 import uuid
 
 from fastapi import APIRouter
 
-from app.core.dependencies import ClinicalActorContextDep, EligibilityServiceDep
+from app.core.dependencies import (
+    ClinicalActorContextDep,
+    CohortScreeningServiceDep,
+    EligibilityServiceDep,
+)
 from app.routers.pagination import DEFAULT_LIMIT, LimitQuery, OffsetQuery
 from app.routers.params import NctIdQuery, PatientIdQuery
+from app.schemas.cohort_screening import CohortScreeningRead, CohortScreeningRequest
 from app.schemas.eligibility import (
     EligibilityEvaluateRequest,
     EligibilityStatus,
@@ -35,6 +41,27 @@ async def evaluate_pair(
     actor: ClinicalActorContextDep,
 ) -> TrialMatchRead:
     return await service.evaluate_pair(request, actor)
+
+
+@router.post(
+    "/cohort-screenings",
+    response_model=CohortScreeningRead,
+    status_code=200,
+    description=(
+        "Screen every registry patient against one trial. Only the hard rules exclude; up to "
+        "`max_candidates` candidates are evaluated exactly as `/evaluate` would, current results "
+        "are reused, and the rest are counted as not yet evaluated (run again to continue). The "
+        "shortlist is ordered by verdict, missing workup, then nearest recruiting site, never by "
+        "model confidence, and every entry is an unreviewed recommendation. Audited once for "
+        "the run and once per stored evaluation. `X-Actor-ID` is required."
+    ),
+)
+async def screen_cohort(
+    request: CohortScreeningRequest,
+    service: CohortScreeningServiceDep,
+    actor: ClinicalActorContextDep,
+) -> CohortScreeningRead:
+    return await service.screen_cohort(request, actor)
 
 
 @router.get("/matches", response_model=PaginatedTrialMatchesResponse)

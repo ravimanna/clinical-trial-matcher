@@ -5,8 +5,10 @@ real SDK exception types, and the `TrialClinicalAssessment` guardrail all run un
 `max_retries=0` keeps failures instant: the SDK's own backoff is never exercised here.
 """
 
+import asyncio
 import json
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -26,7 +28,14 @@ def chat_completion_response(
     refusal: str | None = None,
     finish_reason: str = "stop",
 ) -> httpx.Response:
-    """A `/chat/completions` 200 reply; dict content is JSON-encoded as the model would emit it."""
+    """A `/chat/completions` 200 reply; dict content is JSON-encoded as the model would emit it.
+
+    An assessment scripted by clause *status* (the readable outcome a test wants) is first turned
+    into the model's wire format, a `patient_meets_condition` answer per clause; content already
+    in wire format (`clause_findings`) is sent as is.
+    """
+    if isinstance(content, dict) and "clause_evaluations" in content:
+        content = model_reply(content)
     text = json.dumps(content) if isinstance(content, dict) else content
     return httpx.Response(
         200,
@@ -46,6 +55,30 @@ def chat_completion_response(
     )
 
 
+# The answer that yields a scripted status for a clause of a given type. Deliberately the only
+# copy of this reverse table: the forward rule is tested on hand-written replies, never via this.
+_ANSWER_FOR = {
+    ("INCLUSION", "SATISFIED"): "YES",
+    ("INCLUSION", "VIOLATED"): "NO",
+    ("EXCLUSION", "SATISFIED"): "NO",
+    ("EXCLUSION", "VIOLATED"): "YES",
+}
+
+
+def model_reply(assessment: dict[str, Any]) -> dict[str, Any]:
+    """A status-scripted assessment as the model now returns it (`ClinicalAssessmentResponse`)."""
+    findings = []
+    for clause in assessment["clause_evaluations"]:
+        finding = {k: v for k, v in clause.items() if k != "status"}
+        status = str(clause["status"])
+        finding["patient_meets_condition"] = _ANSWER_FOR.get(
+            (str(clause["clause_type"]), status), "UNKNOWN"
+        )
+        findings.append(finding)
+    reply = {k: v for k, v in assessment.items() if k != "clause_evaluations"}
+    return reply | {"clause_findings": findings}
+
+
 def openai_error_response(status_code: int, code: str, message: str) -> httpx.Response:
     return httpx.Response(
         status_code,
@@ -53,7 +86,54 @@ def openai_error_response(status_code: int, code: str, message: str) -> httpx.Re
     )
 
 
-def fake_reasoner(transport: ScriptedTransport) -> LLMClinicalReasoner:
+class PatientKeyedChatTransport:
+    """Answers each `/chat/completions` request by the patient it is about, so concurrent calls
+    (cohort screening, US-3.3) get deterministic answers whatever order they arrive in.
+
+    Records the patients asked about, and the most requests ever in flight at once: each request
+    yields to the event loop a few times before answering, so overlapping calls really overlap.
+    """
+
+    _PATIENT_ID = re.compile(r'\\?"patient_id\\?":\s*\\?"(SYNTH-PT-[\w-]+)')
+
+    def __init__(
+        self,
+        responses: Mapping[str, httpx.Response] | None = None,
+        default: dict[str, Any] | None = None,
+    ) -> None:
+        self._responses = dict(responses or {})
+        self._default = default
+        self.patient_ids: list[str] = []
+        self.request_bodies: list[str] = []
+        self._in_flight = 0
+        self.peak_in_flight = 0
+
+    async def handler(self, request: httpx.Request) -> httpx.Response:
+        body = request.content.decode()
+        match = self._PATIENT_ID.search(body)
+        if match is None:
+            raise AssertionError("chat request names no synthetic patient")
+        patient_id = match.group(1)
+        self.patient_ids.append(patient_id)
+        self.request_bodies.append(body)
+        self._in_flight += 1
+        self.peak_in_flight = max(self.peak_in_flight, self._in_flight)
+        try:
+            for _ in range(5):
+                await asyncio.sleep(0)  # yield only: lets other calls start, waits for no time
+        finally:
+            self._in_flight -= 1
+        if patient_id in self._responses:
+            return self._responses[patient_id]
+        if self._default is None:
+            raise AssertionError(f"unexpected chat request for {patient_id}")
+        return chat_completion_response(self._default)
+
+    def as_mock(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handler)
+
+
+def fake_reasoner(transport: ScriptedTransport | PatientKeyedChatTransport) -> LLMClinicalReasoner:
     client = AsyncOpenAI(
         api_key="test-key",
         base_url=TEST_OPENAI_BASE_URL,
@@ -218,12 +298,21 @@ class EmbeddingTransport:
 
 
 def fake_embedding_client(
-    transport: EmbeddingTransport | ScriptedTransport, *, batch_size: int = 16
+    transport: EmbeddingTransport | ScriptedTransport | httpx.MockTransport,
+    *,
+    batch_size: int = 16,
+    max_concurrent_batches: int = 5,
 ) -> EmbeddingClient:
+    mock = transport if isinstance(transport, httpx.MockTransport) else transport.as_mock()
     client = AsyncOpenAI(
         api_key="test-key",
         base_url=TEST_OPENAI_BASE_URL,
         max_retries=0,
-        http_client=httpx.AsyncClient(transport=transport.as_mock()),
+        http_client=httpx.AsyncClient(transport=mock),
     )
-    return EmbeddingClient(client, model=TEST_EMBEDDING_MODEL, batch_size=batch_size)
+    return EmbeddingClient(
+        client,
+        model=TEST_EMBEDDING_MODEL,
+        batch_size=batch_size,
+        max_concurrent_batches=max_concurrent_batches,
+    )

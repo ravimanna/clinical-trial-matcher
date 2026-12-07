@@ -1,8 +1,9 @@
 """Eligibility contracts.
 
 - Deterministic pre-filter results (US-2.2).
-- Clause-by-clause LLM reasoning (US-2.3): the inputs sent to the reasoner, and the structured
-  output contract it must return, including the deterministic clinical-safety guardrail.
+- Clause-by-clause LLM reasoning (US-2.3): the inputs sent to the reasoner, the structured output
+  contract it must return (`ClinicalAssessmentResponse`), and the assessment code derives from it
+  (`TrialClinicalAssessment`), including the deterministic clinical-safety guardrail.
 - Persisted single-pair evaluations (US-2.4): request, internal upsert record, and read DTOs.
 """
 
@@ -105,6 +106,37 @@ class ClauseStatus(StrEnum):
     UNKNOWN_NEEDS_LABS = "UNKNOWN_NEEDS_LABS"
 
 
+class ConditionAnswer(StrEnum):
+    """The model's answer to one question: does the chart show the patient has, or meets, what
+    the criterion describes? Deliberately says nothing about whether that helps or hurts."""
+
+    YES = "YES"
+    NO = "NO"
+    UNKNOWN = "UNKNOWN"
+
+
+# The direction of a criterion is applied here, never by the model (US-2.3, 2026-12-07). Asked
+# for SATISFIED / VIOLATED, the model had to reason through a double negative on exclusions, and
+# reversed it: "EGFR activating mutations" came back VIOLATED for a chart reading "EGFR NEGATIVE".
+_CLAUSE_STATUS: dict[tuple[ClauseType, ConditionAnswer], ClauseStatus] = {
+    (ClauseType.INCLUSION, ConditionAnswer.YES): ClauseStatus.SATISFIED,
+    (ClauseType.INCLUSION, ConditionAnswer.NO): ClauseStatus.VIOLATED,
+    (ClauseType.EXCLUSION, ConditionAnswer.YES): ClauseStatus.VIOLATED,
+    (ClauseType.EXCLUSION, ConditionAnswer.NO): ClauseStatus.SATISFIED,
+}
+
+
+def clause_status(clause_type: ClauseType, answer: ConditionAnswer) -> ClauseStatus:
+    """What the model's answer means for eligibility, given the criterion's direction."""
+    return _CLAUSE_STATUS.get((clause_type, answer), ClauseStatus.UNKNOWN_NEEDS_LABS)
+
+
+# Which reasoning contract produced a stored verdict. "2": the model answers ConditionAnswer and
+# code derives the status. Matches from before (null) had the model choose the status itself, so
+# they are never reused in place of a fresh evaluation (US-3.3).
+REASONING_CONTRACT_VERSION = "2"
+
+
 # The exact evidence text the reasoner must write when the chart holds nothing relevant.
 NOT_DOCUMENTED_EVIDENCE = "Not documented in chart"
 
@@ -122,6 +154,11 @@ class CriterionItem(BaseModel):
     criterion_id: str
     clause_type: ClauseType
     text: str
+
+
+def normalized_criterion_id(criterion_id: str | None) -> str | None:
+    """Criterion IDs as numbered by the splitter (`I3`), whatever case the model wrote."""
+    return criterion_id.strip().upper() if criterion_id else None
 
 
 def criteria_not_evaluated_flag(criterion_ids: list[str]) -> str:
@@ -151,6 +188,14 @@ class ClauseEvaluation(BaseModel):
     status: ClauseStatus
     # An explicit chart citation, or NOT_DOCUMENTED_EVIDENCE; never an inferred value.
     patient_evidence: str = Field(min_length=1)
+    patient_meets_condition: ConditionAnswer | None = Field(
+        default=None,
+        description=(
+            "The model's own answer: whether the chart shows the patient has what the criterion "
+            "describes. `status` is derived from it and the clause type by code. Null for clauses "
+            "stored before the model answered this way."
+        ),
+    )
 
 
 CLAUSE_COVERAGE_FLAGS: dict[ClauseType, str] = {
@@ -219,6 +264,82 @@ class TrialClinicalAssessment(BaseModel):
         return TrialClinicalAssessment.model_validate(
             self.model_dump()
             | {"missing_information_flags": [*self.missing_information_flags, *new]}
+        )
+
+
+class ClauseFinding(BaseModel):
+    """One clause as the model reports it: a fact about the chart, never a verdict."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    criterion_id: str | None = Field(
+        default=None,
+        description=(
+            "ID of the numbered criterion this clause answers (e.g. I3, E1); null only when the "
+            "criteria were given as free text."
+        ),
+    )
+    clause_type: ClauseType
+    criterion_text: str = Field(min_length=1)
+    patient_meets_condition: ConditionAnswer = Field(
+        description=(
+            "Does the chart show the patient has, or meets, exactly what criterion_text "
+            "describes? Answer about the text as written, whether it is an inclusion or an "
+            "exclusion criterion: never about whether the answer helps eligibility."
+        )
+    )
+    patient_evidence: str = Field(min_length=1)
+
+
+class ClinicalAssessmentResponse(BaseModel):
+    """The structured output the model must return (US-2.3). Never stored as such.
+
+    `to_assessment()` turns it into a `TrialClinicalAssessment`: code, not the model, decides
+    what each answer means for eligibility, and the assessment's validator then applies the
+    evidence rule and the verdict cap.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    overall_status: EligibilityStatus
+    model_reported_confidence: float | None = Field(
+        default=None, ge=0.0, le=1.0, description=MODEL_REPORTED_CONFIDENCE_DESCRIPTION
+    )
+    summary_rationale: str = Field(min_length=1)
+    clause_findings: list[ClauseFinding] = Field(default_factory=list)
+    missing_information_flags: list[str] = Field(default_factory=list)
+
+    def to_assessment(self, criteria: list[CriterionItem]) -> TrialClinicalAssessment:
+        """The assessment, with each clause's direction and status decided in code.
+
+        A clause answering a numbered criterion takes its type from that criterion (our
+        splitter's `I`/`E` numbering), never from the model's copy of it. Free-text criteria
+        keep the model's type: they are already flagged and capped at Potentially Eligible.
+        """
+        types = {item.criterion_id: item.clause_type for item in criteria}
+        clauses = []
+        for finding in self.clause_findings:
+            clause_type = types.get(
+                normalized_criterion_id(finding.criterion_id) or "", finding.clause_type
+            )
+            clauses.append(
+                {
+                    "criterion_id": finding.criterion_id,
+                    "clause_type": clause_type,
+                    "criterion_text": finding.criterion_text,
+                    "status": clause_status(clause_type, finding.patient_meets_condition),
+                    "patient_evidence": finding.patient_evidence,
+                    "patient_meets_condition": finding.patient_meets_condition,
+                }
+            )
+        return TrialClinicalAssessment.model_validate(
+            {
+                "overall_status": self.overall_status,
+                "model_reported_confidence": self.model_reported_confidence,
+                "summary_rationale": self.summary_rationale,
+                "clause_evaluations": clauses,
+                "missing_information_flags": list(self.missing_information_flags),
+            }
         )
 
 
@@ -321,6 +442,7 @@ class TrialMatchUpsertInput(BaseModel):
     evaluated_patient_sha256: str | None = None
     evaluated_study_audit_entry_id: uuid.UUID | None = None
     evaluated_study_sha256: str | None = None
+    reasoning_version: str | None = None
 
 
 class EligibilityEvaluation(BaseModel):
@@ -340,6 +462,7 @@ class EligibilityEvaluation(BaseModel):
     assessment: SkipValidation[TrialClinicalAssessment]
     llm_invoked: bool
     llm_model: str | None = None
+    reasoning_version: str | None = None
     reason_for_change: str
     evaluated_criteria: list[dict[str, Any]] = Field(default_factory=list)
     evaluated_criteria_raw: str | None = None
@@ -448,6 +571,14 @@ class TrialMatchRead(TrialMatchSummaryRead):
     evaluated_study_sha256: str | None = Field(
         default=None,
         description="SHA-256 of the trial facts the evaluation used (StudyEvaluationRecord).",
+    )
+    reasoning_version: str | None = Field(
+        default=None,
+        description=(
+            "The reasoning contract the model answered under. Null when no model ran, or for "
+            "matches from before it was recorded, when the model chose each clause's status "
+            "itself; such matches are re-evaluated rather than reused by cohort screening."
+        ),
     )
 
 

@@ -37,6 +37,19 @@ class StudyCriteriaEmbeddingRepository:
         )
         return {row.study_id: StoredEmbedding.model_validate(row) for row in rows}
 
+    async def get_embedding(self, study_id: uuid.UUID) -> tuple[list[float], str] | None:
+        """The trial's stored vector and the model that produced it, or None."""
+        row = (
+            await self._session.execute(
+                select(
+                    StudyCriteriaEmbedding.embedding, StudyCriteriaEmbedding.embedding_model
+                ).where(StudyCriteriaEmbedding.study_id == study_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return [float(value) for value in row.embedding], row.embedding_model
+
     async def upsert_embedding(
         self,
         study_id: uuid.UUID,

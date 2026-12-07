@@ -22,6 +22,7 @@ from app.schemas.eligibility import (
     ClauseEvaluation,
     ClauseStatus,
     ClauseType,
+    ConditionAnswer,
     EligibilityStatus,
     PatientClinicalContext,
     TrialClinicalAssessment,
@@ -334,7 +335,7 @@ async def test_unevidenced_violation_from_the_model_is_corrected_end_to_end() ->
         EligibilityStatus.INELIGIBLE,
         [
             clause_payload(ClauseStatus.VIOLATED, patient_evidence=NOT_DOCUMENTED_EVIDENCE),
-            clause_payload(ClauseStatus.SATISFIED, "EXCLUSION"),
+            clause_payload(ClauseStatus.SATISFIED, "EXCLUSION", criterion_id="E1"),
         ],
     )
     transport = ScriptedTransport(chat_completion_response(payload))
@@ -347,7 +348,27 @@ async def test_unevidenced_violation_from_the_model_is_corrected_end_to_end() ->
 
 def test_system_prompt_states_the_evidence_rule_with_the_exact_marker() -> None:
     assert f'write exactly "{NOT_DOCUMENTED_EVIDENCE}"' in _SYSTEM_PROMPT
-    assert "SATISFIED and VIOLATED require cited chart evidence" in _SYSTEM_PROMPT
+    assert "YES and NO require cited chart evidence" in _SYSTEM_PROMPT
+
+
+def test_system_prompt_separates_an_incompatible_record_from_a_missing_one() -> None:
+    # An incompatible recorded fact is a NO; an absent test stays UNKNOWN (missing data never
+    # decides anything). Both halves must be stated, or the first invites confident negatives.
+    assert "something incompatible with the criterion" in _SYSTEM_PROMPT
+    assert "never recorded is still UNKNOWN, never\n   NO" in _SYSTEM_PROMPT
+
+
+def test_system_prompt_counts_a_negative_result_as_a_known_status() -> None:
+    # "Known EGFR status" asks whether the test was done. Read as "has a known mutation", a
+    # recorded negative becomes a false Ineligible (gpt-4o-mini) or a needless UNKNOWN (gpt-4o).
+    assert "any recorded result meets it, negative included" in _SYSTEM_PROMPT
+
+
+def test_system_prompt_keeps_the_trial_out_of_the_patients_evidence() -> None:
+    # Live: in a "Trastuzumab Deruxtecan" trial, a chart listing plain trastuzumab was read as
+    # prior antibody-drug-conjugate treatment; with a neutral title it was not.
+    assert "Only the patient's chart is evidence about the patient" in _SYSTEM_PROMPT
+    assert "not as a related drug" in _SYSTEM_PROMPT
 
 
 # --- Reasoner failure taxonomy ----------------------------------------------------------------
@@ -492,6 +513,18 @@ def _criteria_ids_sent(request: httpx.Request) -> list[str]:
     return [item["criterion_id"] for item in user_payload["trial"]["criteria"]]
 
 
+async def test_trial_title_is_never_sent_to_the_model() -> None:
+    # The title names the study drug, and the model read it into the patient's history.
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+
+    await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    (request,) = transport.requests
+    user_payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+    assert "brief_title" not in user_payload["trial"]
+    assert TRIAL.brief_title not in request.content.decode()
+
+
 async def test_skipped_criteria_are_asked_again_and_merged() -> None:
     transport = ScriptedTransport(
         chat_completion_response(PARTIAL_FIRST_PASS), _follow_up(LVEF_SATISFIED, CNS_CLAUSE)
@@ -610,3 +643,172 @@ async def test_unnumbered_criteria_fall_back_to_free_text_and_are_flagged() -> N
     assert "criteria" not in trial_payload
     assert result.missing_information_flags == [CRITERIA_NOT_NUMBERED_FLAG]
     assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+
+
+# --- The model answers a fact; code applies each criterion's direction (2026-12-07) ----------
+#
+# Replies below are written by hand in the model's wire format, never via the status-scripted
+# fakes, so the direction rule is checked against literal answers and cannot cancel itself out.
+
+EGFR_CRITERIA = (
+    "Inclusion Criteria:\n* Non-small cell lung cancer\n* ECOG 0-1\n\n"
+    "Exclusion Criteria:\n* EGFR activating mutations"
+)
+EGFR_TRIAL = TRIAL.model_copy(
+    update={
+        "nct_id": "NCT09990002",
+        "eligibility_criteria_raw": EGFR_CRITERIA,
+        "criteria": split_eligibility_criteria(EGFR_CRITERIA),
+    }
+)
+EGFR_NEGATIVE = "biomarkers: EGFR NEGATIVE"
+
+
+def _finding(
+    criterion_id: str, clause_type: str, answer: str, evidence: str = HER2_EVIDENCE
+) -> dict[str, Any]:
+    return {
+        "criterion_id": criterion_id,
+        "clause_type": clause_type,
+        "criterion_text": f"Criterion {criterion_id}",
+        "patient_meets_condition": answer,
+        "patient_evidence": evidence,
+    }
+
+
+def _wire_reply(*findings: dict[str, Any], overall: str = "ELIGIBLE") -> httpx.Response:
+    return chat_completion_response(
+        {
+            "overall_status": overall,
+            "model_reported_confidence": 0.9,
+            "summary_rationale": "Synthetic rationale.",
+            "clause_findings": list(findings),
+            "missing_information_flags": [],
+        }
+    )
+
+
+async def _assess_egfr(*findings: dict[str, Any], overall: str = "ELIGIBLE") -> Any:
+    transport = ScriptedTransport(_wire_reply(*findings, overall=overall))
+    return await fake_reasoner(transport).assess(EGFR_TRIAL, PT_001)
+
+
+async def test_exclusion_the_patient_does_not_have_is_satisfied_not_violated() -> None:
+    # The live false negative (NCT06568939): the chart records EGFR NEGATIVE, so the patient
+    # does not have the excluded mutation and must not be ruled out by it.
+    result = await _assess_egfr(
+        _finding("I1", "INCLUSION", "YES", "conditions: NSCLC, adenocarcinoma"),
+        _finding("I2", "INCLUSION", "YES", "ecog_performance_status: 1"),
+        _finding("E1", "EXCLUSION", "NO", EGFR_NEGATIVE),
+    )
+
+    egfr = result.clause_evaluations[2]
+    assert (egfr.status, egfr.patient_meets_condition) == (
+        ClauseStatus.SATISFIED,
+        ConditionAnswer.NO,
+    )
+    assert result.overall_status is EligibilityStatus.ELIGIBLE
+
+
+async def test_exclusion_the_patient_has_is_violated() -> None:
+    result = await _assess_egfr(
+        _finding("I1", "INCLUSION", "YES", "conditions: NSCLC, adenocarcinoma"),
+        _finding("I2", "INCLUSION", "YES", "ecog_performance_status: 1"),
+        _finding("E1", "EXCLUSION", "YES", "biomarkers: EGFR exon 19 deletion"),
+    )
+
+    assert result.clause_evaluations[2].status is ClauseStatus.VIOLATED
+    assert result.overall_status is EligibilityStatus.INELIGIBLE
+
+
+async def test_inclusion_the_patient_does_not_meet_is_violated() -> None:
+    result = await _assess_egfr(
+        _finding("I1", "INCLUSION", "YES", "conditions: NSCLC, adenocarcinoma"),
+        _finding("I2", "INCLUSION", "NO", "ecog_performance_status: 3"),
+        _finding("E1", "EXCLUSION", "NO", EGFR_NEGATIVE),
+    )
+
+    assert [c.status for c in result.clause_evaluations] == [
+        ClauseStatus.SATISFIED,
+        ClauseStatus.VIOLATED,
+        ClauseStatus.SATISFIED,
+    ]
+    assert result.overall_status is EligibilityStatus.INELIGIBLE
+
+
+async def test_unknown_answer_needs_labs_for_either_clause_type() -> None:
+    result = await _assess_egfr(
+        _finding("I1", "INCLUSION", "YES", "conditions: NSCLC, adenocarcinoma"),
+        _finding("I2", "INCLUSION", "UNKNOWN", NOT_DOCUMENTED_EVIDENCE),
+        _finding("E1", "EXCLUSION", "UNKNOWN", NOT_DOCUMENTED_EVIDENCE),
+    )
+
+    assert [c.status for c in result.clause_evaluations[1:]] == [
+        ClauseStatus.UNKNOWN_NEEDS_LABS,
+        ClauseStatus.UNKNOWN_NEEDS_LABS,
+    ]
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+
+
+async def test_unevidenced_yes_or_no_stays_unknown() -> None:
+    # Absence of a record decides nothing, whichever way the model answered.
+    result = await _assess_egfr(
+        _finding("I1", "INCLUSION", "YES", "conditions: NSCLC, adenocarcinoma"),
+        _finding("I2", "INCLUSION", "NO", NOT_DOCUMENTED_EVIDENCE),
+        _finding("E1", "EXCLUSION", "YES", NOT_DOCUMENTED_EVIDENCE),
+    )
+
+    assert [c.status for c in result.clause_evaluations[1:]] == [
+        ClauseStatus.UNKNOWN_NEEDS_LABS,
+        ClauseStatus.UNKNOWN_NEEDS_LABS,
+    ]
+    # The reviewer still sees what the model actually claimed.
+    assert [c.patient_meets_condition for c in result.clause_evaluations[1:]] == [
+        ConditionAnswer.NO,
+        ConditionAnswer.YES,
+    ]
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+
+
+async def test_clause_type_comes_from_the_numbered_criterion_not_the_model() -> None:
+    # The model labels the EGFR exclusion (E1) as an inclusion; our numbering wins, so its "NO"
+    # (no mutation) satisfies the exclusion instead of violating a phantom inclusion.
+    result = await _assess_egfr(
+        _finding("I1", "INCLUSION", "YES", "conditions: NSCLC, adenocarcinoma"),
+        _finding("I2", "INCLUSION", "YES", "ecog_performance_status: 1"),
+        _finding("e1", "INCLUSION", "NO", EGFR_NEGATIVE),
+    )
+
+    egfr = result.clause_evaluations[2]
+    assert (egfr.clause_type, egfr.status) == (ClauseType.EXCLUSION, ClauseStatus.SATISFIED)
+    assert result.overall_status is EligibilityStatus.ELIGIBLE
+
+
+async def test_free_text_criteria_keep_the_models_clause_type() -> None:
+    unnumbered = TRIAL.model_copy(update={"criteria": []})
+    transport = ScriptedTransport(
+        _wire_reply(
+            {**_finding("I1", "INCLUSION", "YES"), "criterion_id": None},
+            {**_finding("E1", "EXCLUSION", "NO", EGFR_NEGATIVE), "criterion_id": None},
+        )
+    )
+
+    result = await fake_reasoner(transport).assess(unnumbered, PT_001)
+
+    assert [(c.clause_type, c.status) for c in result.clause_evaluations] == [
+        (ClauseType.INCLUSION, ClauseStatus.SATISFIED),
+        (ClauseType.EXCLUSION, ClauseStatus.SATISFIED),
+    ]
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE  # unnumbered: capped
+
+
+async def test_model_is_asked_for_a_fact_never_a_status() -> None:
+    transport = ScriptedTransport(chat_completion_response(ELIGIBLE_PAYLOAD))
+
+    await fake_reasoner(transport).assess(TRIAL, PT_001)
+
+    schema = json.loads(transport.requests[0].content)["response_format"]["json_schema"]
+    finding = schema["schema"]["$defs"]["ClauseFinding"]["properties"]
+    assert "patient_meets_condition" in finding
+    assert "status" not in finding
+    assert "clause_evaluations" not in schema["schema"]["properties"]

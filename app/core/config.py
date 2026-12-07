@@ -29,7 +29,10 @@ class Settings(BaseSettings):
     CENSUS_GAZETTEER_BASE_URL: str = "https://www2.census.gov/geo/docs/maps-data/data/gazetteer"
     # Empty by default so tests and non-LLM endpoints run without credentials.
     OPENAI_API_KEY: SecretStr = SecretStr("")
-    OPENAI_ELIGIBILITY_MODEL: str = "gpt-4o-mini"
+    # gpt-4o, not gpt-4o-mini: mini misread recorded results into false Ineligible verdicts that
+    # no prompt wording fixed (US-2.3 Decisions, decision D-15). Switching re-judges stored AI
+    # verdicts on the next cohort screening, since reuse requires the configured model.
+    OPENAI_ELIGIBILITY_MODEL: str = "gpt-4o"
     # Trial criteria and patient queries must share one model: distances across models are
     # meaningless, so a change here re-embeds every trial on the next refresh.
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"

@@ -1,4 +1,4 @@
-"""`/api/v1/eligibility` end-to-end via ASGITransport (US-2.4): real stack and a fake OpenAI."""
+"""`/api/v1/eligibility` end-to-end via ASGITransport (US-2.4, US-3.3): real stack, fake OpenAI."""
 
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import _get_llm_clinical_reasoner
+from app.core.dependencies import _get_embedding_client, _get_llm_clinical_reasoner
 from app.models import AuditLog, TrialMatch
 from evals.ctgov_fakes import ScriptedTransport
 from evals.helpers import (
@@ -26,6 +26,7 @@ from evals.openai_fakes import (
     ELIGIBLE_PAYLOAD,
     MISSING_LVEF_PAYLOAD,
     TEST_MODEL,
+    PatientKeyedChatTransport,
     chat_completion_response,
     fake_reasoner,
     openai_error_response,
@@ -33,6 +34,7 @@ from evals.openai_fakes import (
 
 EVALUATE_URL = "/api/v1/eligibility/evaluate"
 MATCHES_URL = "/api/v1/eligibility/matches"
+SCREENINGS_URL = "/api/v1/eligibility/cohort-screenings"
 
 # Evaluations must be attributable to a person; the clients below send this unless a test
 # deliberately omits it.
@@ -356,5 +358,94 @@ async def test_unknown_match_detail_is_404(api_without_llm: httpx.AsyncClient) -
 
 async def test_malformed_match_id_is_422(api_without_llm: httpx.AsyncClient) -> None:
     response = await api_without_llm.get(f"{MATCHES_URL}/not-a-uuid")
+
+    assert response.status_code == 422
+
+
+# --- POST /cohort-screenings (US-3.3) --------------------------------------------------------
+
+
+def _screening_client(
+    api_client: ApiClientFactory, transport: PatientKeyedChatTransport
+) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+    return api_client(
+        {
+            _get_llm_clinical_reasoner: lambda: fake_reasoner(transport),
+            _get_embedding_client: lambda: None,
+        }
+    )
+
+
+async def test_screening_returns_the_shortlist_and_audits_the_recruiter(
+    seeded: AsyncSession, api_client: ApiClientFactory
+) -> None:
+    transport = PatientKeyedChatTransport(default=ELIGIBLE_PAYLOAD)
+
+    async with _screening_client(api_client, transport) as api:
+        response = await api.post(
+            SCREENINGS_URL,
+            json={"nct_id": FEMALE_STUDY_NCT_ID, "max_candidates": 4},
+            headers={"X-Actor-ID": "recruiter-3", "X-Actor-Role": "RECRUITER"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["registry_total"], body["excluded_count"], body["candidate_total"]) == (10, 4, 6)
+    assert (body["evaluated_count"], body["not_evaluated_count"]) == (4, 2)
+    assert body["excluded_by_reason"] == {"SEX_MISMATCH": 4}
+    assert body["distance_basis"] == "STRAIGHT_LINE_MILES"
+    assert [entry["patient_id"] for entry in body["shortlist"]] == [
+        "SYNTH-PT-001",
+        "SYNTH-PT-002",
+        "SYNTH-PT-004",
+        "SYNTH-PT-007",
+    ]
+    assert {entry["review_status"] for entry in body["shortlist"]} == {"PENDING_REVIEW"}
+    assert all("model_reported_confidence" not in entry for entry in body["shortlist"])
+    actors = (await seeded.execute(select(AuditLog.action, AuditLog.actor_id))).all()
+    assert sorted(set(actors)) == [
+        ("COHORT_SCREENING", "recruiter-3"),
+        ("MATCH_EVALUATED", "recruiter-3"),
+    ]
+
+
+async def test_screening_without_actor_is_422_and_writes_nothing(
+    seeded: AsyncSession, api_client: ApiClientFactory
+) -> None:
+    transport = PatientKeyedChatTransport(default=ELIGIBLE_PAYLOAD)
+
+    async with _screening_client(api_client, transport) as api:
+        response = await api.post(SCREENINGS_URL, json={"nct_id": FEMALE_STUDY_NCT_ID})
+
+    assert response.status_code == 422
+    assert transport.patient_ids == []
+    assert await count_rows(seeded, TrialMatch) == 0
+    assert await count_rows(seeded, AuditLog) == 0
+
+
+async def test_screening_unknown_trial_is_404(
+    seeded: AsyncSession, api_without_llm: httpx.AsyncClient
+) -> None:
+    response = await api_without_llm.post(SCREENINGS_URL, json={"nct_id": "NCT09999999"})
+
+    assert_problem(response, 404, "RESOURCE_NOT_FOUND")
+    assert await count_rows(seeded, AuditLog) == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"nct_id": "nct123"},
+        {"nct_id": FEMALE_STUDY_NCT_ID, "max_candidates": 0},
+        {"nct_id": FEMALE_STUDY_NCT_ID, "max_candidates": 51},
+        {"nct_id": FEMALE_STUDY_NCT_ID, "radius_miles": 0},
+        {"nct_id": FEMALE_STUDY_NCT_ID, "radius_miles": 501},
+        {"nct_id": FEMALE_STUDY_NCT_ID, "force_llm": True},
+    ],
+)
+async def test_screening_rejects_invalid_requests(
+    api_without_llm: httpx.AsyncClient, body: dict[str, Any]
+) -> None:
+    response = await api_without_llm.post(SCREENINGS_URL, json=body)
 
     assert response.status_code == 422

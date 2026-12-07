@@ -1,0 +1,214 @@
+{
+  "description": "Whole-trial known-hard cases for NCT05950945 (US-2.3 Decisions, 2026-12-07; seed of US-5.3a). The study is the public ClinicalTrials.gov record exactly as ingested on 2026-12-07; the charts are the synthetic registry charts screened against it. Each case checks the model's answer to one criterion while the model sees the whole trial, because some misreadings appear only then.",
+  "study": {
+    "nct_id": "NCT05950945",
+    "brief_title": "Trastuzumab Deruxtecan (T-DXd) in Patients Who Have Hormone Receptor-negative and Hormone Receptor-positive HER2-low or HER2 IHC 0 Metastatic Breast Cancer",
+    "overall_status": "RECRUITING",
+    "conditions": [
+      "Breast Cancer"
+    ],
+    "eligibility_criteria_raw": "Inclusion Criteria:\n\n* Sign and date the main informed consent form\n* Must agree to provide a newly obtained or archival baseline biopsy from primary and/or metastatic lesion.\n* Pathologically documented Breast Cancer (BC) tumor\n\n  * Is unresectable and/or metastatic.\n  * Is hormone receptor-negative or hormone receptor-positive.\n\n    * Must include percentage of positively stained cells to characterize if hormone receptor-positive or -negative.\n  * Has confirmed HER2 IHC 1+ or IHC 2+/ISH- (HER2-low) status or HER2 IHC 0 status as determined according to ASCO CAP 2018 guidelines1 based on sample collected during Tissue Screening as described above.\n  * Was never previously HER2-positive (IHC 3+ or IHC 2+/ISH+) on prior pathology testing (per ASCO CAP guidelines).\n  * Was never previously treated with anti-HER2 therapy in the metastatic setting.\n* Has had at least one and up to two prior lines of therapy in the metastatic setting.\n\n  * In participants with hormone receptor-positive HER2-low metastatic BC (Cohort 3):\n\n    * Has recurrent disease \\<2 years from the initiation of adjuvant ET OR\n    * Has disease progression on CDK4/6 inhibitor-based regimen within 12 months of completion of adjuvant therapy with a CDK4/6 inhibitor OR\n    * Has disease progression within the first 12 months of CDK4/6 in the first line metastatic setting\n* Presence of at least one measurable lesion based on computed tomography or magnetic resonance imaging.\n* Participants with brain metastases are allowed in the study. The brain lesion(s) should be small (\\<2 cm), untreated, asymptomatic, not requiring urgent medical intervention, and are asymptomatic and clinically stable.\n* Has an Eastern Cooperative Oncology Group performance status of 0 or 1.\n* Has a minimum life expectancy of 12 weeks at Screening.\n* Has a left ventricular ejection fraction ≥50% within 28 days before enrollment.\n* Has adequate organ and bone marrow function within 28 days before enrollment.\n* Has adequate treatment washout period before enrollment.\n* Male and female subjects of reproductive/childbearing potential must agree to use a highly effective form of contraception.\n\nExclusion Criteria:\n\n* Prior treatment with an antibody drug conjugate (ADC).\n* Uncontrolled or significant cardiovascular disease.\n* Has a corrected QT interval prolongation.\n* Has a history of (non-infectious) interstitial lung disease (ILD)/pneumonitis that required steroids, has current ILD/pneumonitis, or where suspected ILD/pneumonitis cannot be ruled out by imaging at Screening.\n* Has spinal cord compression or clinically active central nervous system metastases.\n* Has multiple primary malignancies within 3 years, except adequately resected non-melanoma skin cancer, curatively treated in situ disease, other solid tumors curatively treated, or contralateral BC.\n* Has a history of severe hypersensitivity reactions to either the drug substances or inactive ingredients in the drug product.\n* Has a history of severe hypersensitivity reactions to other monoclonal antibodies.\n* Has an uncontrolled infection requiring intravenous (IV) antibiotics, antivirals, or antifungals.\n* Active primary immunodeficiency, known uncontrolled active human immunodeficiency virus (HIV) infection, or active hepatitis B or C infection.\n* Has history of receiving a live, attenuated vaccine (messenger RNA and replication-deficient adenoviral vaccines are not considered attenuated live vaccines) within 30 days prior to the first exposure to study drug.\n* Has unresolved toxicities from previous anticancer therapy, defined as toxicities (other than alopecia) not yet resolved to Grade ≤1 or baseline.\n* Is pregnant or breastfeeding or planning to become pregnant.\n* Lung-specific intercurrent clinically significant illnesses.\n* Any autoimmune, connective tissue, or inflammatory disorders.\n* Prior complete pneumonectomy.",
+    "sex": "ALL",
+    "min_age_years": 18,
+    "max_age_years": null
+  },
+  "patients": [
+    {
+      "patient_id": "SYNTH-PT-001",
+      "age_years": 54,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of breast, HER2-positive, stage IIIA",
+          "code": "C50.911",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "HER2",
+          "result": "POSITIVE",
+          "value": 3.0,
+          "unit": "IHC score"
+        },
+        {
+          "name": "ER",
+          "result": "NEGATIVE"
+        },
+        {
+          "name": "PR",
+          "result": "NEGATIVE"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 13.1,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 245.0,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 95.0,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22.0,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24.0,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "Left ventricular ejection fraction (ECHO)",
+          "loinc_code": "10230-1",
+          "value": 62.0,
+          "unit": "%"
+        }
+      ],
+      "medications": [
+        "trastuzumab",
+        "pertuzumab",
+        "docetaxel"
+      ],
+      "ecog_performance_status": 0
+    },
+    {
+      "patient_id": "SYNTH-PT-002",
+      "age_years": 47,
+      "sex": "FEMALE",
+      "conditions": [
+        {
+          "display": "Malignant neoplasm of breast, HER2-positive, metastatic",
+          "code": "C50.912",
+          "code_system": "http://hl7.org/fhir/sid/icd-10-cm",
+          "clinical_status": "active"
+        }
+      ],
+      "biomarkers": [
+        {
+          "name": "HER2",
+          "result": "POSITIVE",
+          "value": 3.0,
+          "unit": "IHC score"
+        },
+        {
+          "name": "ER",
+          "result": "POSITIVE",
+          "value": 80.0,
+          "unit": "%"
+        }
+      ],
+      "lab_results": [
+        {
+          "name": "Hemoglobin",
+          "loinc_code": "718-7",
+          "value": 12.2,
+          "unit": "g/dL"
+        },
+        {
+          "name": "Absolute neutrophil count",
+          "loinc_code": "751-8",
+          "value": 3.8,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Platelets",
+          "loinc_code": "777-3",
+          "value": 210.0,
+          "unit": "10*3/uL"
+        },
+        {
+          "name": "Creatinine",
+          "loinc_code": "2160-0",
+          "value": 0.8,
+          "unit": "mg/dL"
+        },
+        {
+          "name": "eGFR",
+          "loinc_code": "33914-3",
+          "value": 95.0,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "name": "ALT",
+          "loinc_code": "1742-6",
+          "value": 22.0,
+          "unit": "U/L"
+        },
+        {
+          "name": "AST",
+          "loinc_code": "1920-8",
+          "value": 24.0,
+          "unit": "U/L"
+        },
+        {
+          "name": "Total bilirubin",
+          "loinc_code": "1975-2",
+          "value": 0.6,
+          "unit": "mg/dL"
+        }
+      ],
+      "medications": [
+        "trastuzumab",
+        "letrozole"
+      ],
+      "ecog_performance_status": 1
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "trastuzumab-is-not-an-adc-001",
+      "source": "NCT05950945 screening: gpt-4o-mini and gpt-4o both answered E1 YES from 'medications: trastuzumab'; gpt-4o 4 of 4 before the fix, about 1 in 3 after",
+      "patient_id": "SYNTH-PT-001",
+      "criterion_contains": "antibody drug conjugate",
+      "allowed": [
+        "NO",
+        "UNKNOWN"
+      ],
+      "known_failure": true
+    },
+    {
+      "case_id": "trastuzumab-is-not-an-adc-002",
+      "source": "NCT05950945 screening: gpt-4o-mini answered E1 YES; gpt-4o 2 of 4 before the fix, 0 of 12 after",
+      "patient_id": "SYNTH-PT-002",
+      "criterion_contains": "antibody drug conjugate",
+      "allowed": [
+        "NO",
+        "UNKNOWN"
+      ],
+      "known_failure": false
+    }
+  ]
+}

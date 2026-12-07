@@ -1,10 +1,11 @@
-"""Idempotent persistence of the latest evaluation per (patient, study) pair (US-2.4)."""
+"""Idempotent persistence of the latest evaluation per (patient, study) pair (US-2.4), and the
+per-trial reads and lock cohort screening needs (US-3.3)."""
 
 import uuid
 from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, defer
 
@@ -29,6 +30,9 @@ _SUMMARY_ONLY = [
     defer(TrialMatch.evaluated_criteria_raw, raiseload=True),
 ]
 
+# Arbitrary app-wide key for pg_advisory_xact_lock(key, hashtext(study)): serializes screenings
+# of one trial, which would otherwise race to insert the same (patient, study) match row.
+_SCREENING_LOCK_KEY = 72_002
 
 # Natural keys and title for the DTOs; `updated_at` / `last_synced_at` feed `is_stale`.
 _PATIENT_KEYS = (SyntheticPatient.patient_id, SyntheticPatient.updated_at)
@@ -148,3 +152,21 @@ class TrialMatchRepository:
             limit=limit,
             offset=offset,
         )
+
+    async def lock_study_for_screening(self, study_id: uuid.UUID) -> None:
+        """Hold the trial's screening lock until this transaction ends; a concurrent screening
+        of the same trial waits instead of colliding on the unique pair."""
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(:key, hashtext(:study_id))"),
+            {"key": _SCREENING_LOCK_KEY, "study_id": str(study_id)},
+        )
+
+    async def list_for_study(self, study_id: uuid.UUID) -> list[TrialMatch]:
+        """Every stored match for the trial, summary columns and input fingerprints only."""
+        result = await self._session.scalars(
+            _with_parent_keys(select(TrialMatch))
+            .options(*_SUMMARY_ONLY)
+            .where(TrialMatch.study_id == study_id)
+            .order_by(SyntheticPatient.patient_id)
+        )
+        return list(result)
