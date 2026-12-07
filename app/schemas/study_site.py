@@ -49,6 +49,14 @@ class DistanceStatus(StrEnum):
     PATIENT_LOCATION_UNKNOWN = "PATIENT_LOCATION_UNKNOWN"
 
 
+# Why a nearest-site summary (US-3.3, US-3.4) does or does not name a site. A comment, not a
+# docstring: a docstring would change the OpenAPI schema US-3.3 already publishes.
+class NearestSiteStatus(StrEnum):
+    WITHIN_RADIUS = "WITHIN_RADIUS"
+    NONE_WITHIN_RADIUS = "NONE_WITHIN_RADIUS"
+    PATIENT_LOCATION_UNKNOWN = "PATIENT_LOCATION_UNKNOWN"
+
+
 class LocationPrecision(StrEnum):
     """Where a site's point comes from. The registry publishes no street address."""
 

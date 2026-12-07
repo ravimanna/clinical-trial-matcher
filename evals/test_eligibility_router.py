@@ -27,6 +27,7 @@ from evals.openai_fakes import (
     MISSING_LVEF_PAYLOAD,
     TEST_MODEL,
     PatientKeyedChatTransport,
+    TrialKeyedChatTransport,
     chat_completion_response,
     fake_reasoner,
     openai_error_response,
@@ -35,6 +36,7 @@ from evals.openai_fakes import (
 EVALUATE_URL = "/api/v1/eligibility/evaluate"
 MATCHES_URL = "/api/v1/eligibility/matches"
 SCREENINGS_URL = "/api/v1/eligibility/cohort-screenings"
+SEARCHES_URL = "/api/v1/eligibility/patient-searches"
 
 # Evaluations must be attributable to a person; the clients below send this unless a test
 # deliberately omits it.
@@ -366,7 +368,7 @@ async def test_malformed_match_id_is_422(api_without_llm: httpx.AsyncClient) -> 
 
 
 def _screening_client(
-    api_client: ApiClientFactory, transport: PatientKeyedChatTransport
+    api_client: ApiClientFactory, transport: PatientKeyedChatTransport | TrialKeyedChatTransport
 ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
     return api_client(
         {
@@ -447,5 +449,93 @@ async def test_screening_rejects_invalid_requests(
     api_without_llm: httpx.AsyncClient, body: dict[str, Any]
 ) -> None:
     response = await api_without_llm.post(SCREENINGS_URL, json=body)
+
+    assert response.status_code == 422
+
+
+# --- POST /patient-searches (US-3.4) ---------------------------------------------------------
+
+
+async def test_patient_search_returns_results_and_audits_the_coordinator(
+    seeded: AsyncSession, api_client: ApiClientFactory
+) -> None:
+    transport = TrialKeyedChatTransport(
+        {ALL_COMERS_STUDY_NCT_ID: chat_completion_response(MISSING_LVEF_PAYLOAD)},
+        default=ELIGIBLE_PAYLOAD,
+    )
+
+    async with _screening_client(api_client, transport) as api:
+        response = await api.post(
+            SEARCHES_URL,
+            json={"patient_id": "SYNTH-PT-001", "max_trials": 1},
+            headers={"X-Actor-ID": "coordinator-4"},
+        )
+        again = await api.post(
+            SEARCHES_URL,
+            json={"patient_id": "SYNTH-PT-001", "max_trials": 1},
+            headers={"X-Actor-ID": "coordinator-4"},
+        )
+
+    assert response.status_code == again.status_code == 200
+    body, second = response.json(), again.json()
+    assert (body["candidate_total"], body["evaluated_count"], body["not_evaluated_count"]) == (
+        2,
+        1,
+        1,
+    )
+    assert body["ranking_applied"] is False
+    assert body["distance_basis"] == "STRAIGHT_LINE_MILES"
+    assert (second["reused_count"], second["evaluated_count"]) == (1, 1)
+    assert [r["overall_status"] for r in second["results"]] == [
+        "ELIGIBLE",
+        "POTENTIALLY_ELIGIBLE",
+    ]
+    assert {r["review_status"] for r in second["results"]} == {"PENDING_REVIEW"}
+    assert all("model_reported_confidence" not in r for r in second["results"])
+    actors = (await seeded.execute(select(AuditLog.action, AuditLog.actor_id))).all()
+    assert sorted(set(actors)) == [
+        ("MATCH_EVALUATED", "coordinator-4"),
+        ("PATIENT_SEARCH", "coordinator-4"),
+    ]
+
+
+async def test_patient_search_without_actor_is_422_and_writes_nothing(
+    seeded: AsyncSession, api_client: ApiClientFactory
+) -> None:
+    transport = TrialKeyedChatTransport(default=ELIGIBLE_PAYLOAD)
+
+    async with _screening_client(api_client, transport) as api:
+        response = await api.post(SEARCHES_URL, json={"patient_id": "SYNTH-PT-001"})
+
+    assert response.status_code == 422
+    assert transport.nct_ids == []
+    assert await count_rows(seeded, TrialMatch) == 0
+    assert await count_rows(seeded, AuditLog) == 0
+
+
+async def test_patient_search_for_an_unknown_patient_is_404(
+    seeded: AsyncSession, api_without_llm: httpx.AsyncClient
+) -> None:
+    response = await api_without_llm.post(SEARCHES_URL, json={"patient_id": "SYNTH-PT-999"})
+
+    assert_problem(response, 404, "RESOURCE_NOT_FOUND")
+    assert await count_rows(seeded, AuditLog) == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"patient_id": "PT-001"},
+        {"patient_id": "SYNTH-PT-001", "max_trials": 0},
+        {"patient_id": "SYNTH-PT-001", "max_trials": 51},
+        {"patient_id": "SYNTH-PT-001", "radius_miles": 0},
+        {"patient_id": "SYNTH-PT-001", "radius_miles": 501},
+        {"patient_id": "SYNTH-PT-001", "top_k": 5},
+    ],
+)
+async def test_patient_search_rejects_invalid_requests(
+    api_without_llm: httpx.AsyncClient, body: dict[str, Any]
+) -> None:
+    response = await api_without_llm.post(SEARCHES_URL, json=body)
 
     assert response.status_code == 422

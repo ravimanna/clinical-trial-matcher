@@ -408,7 +408,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 
 ---
 
-## Phase 3 (Week 3): Hybrid Trial Retrieval, Site Distance & Cohort Screening *(Planned)*
+## Phase 3 (Week 3): Hybrid Trial Retrieval, Site Distance & Cohort Screening *(Implemented)*
 *Focus: Find the trials most relevant to a patient and the patients most relevant to a trial, without ever letting a ranking, a filter or a missing value silently exclude anyone the hard rules would admit.*
 
 * **US-3.1: Rank a Patient's Candidate Trials by Clinical Relevance**
@@ -514,7 +514,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * Reuse requires the configured model, so switching `OPENAI_ELIGIBILITY_MODEL` re-judges stored AI verdicts; a prompt change alone does not, only a new reasoning contract version does.
 
 * **US-3.4: Find a Patient's Best-Matching Trials**
-  * **Status:** Planned · **Depends on:** US-2.4, US-3.1, US-3.2
+  * **Status:** Implemented · **Depends on:** US-2.4, US-3.1, US-3.2
   * **As a** Clinical Coordinator,
   * **I want to** search the trial catalog for one patient and get the most relevant recruiting trials evaluated, each with its verdict, missing workup and nearest sites,
   * **So that** I can discuss realistic trial options with the patient's physician at the point of care.
@@ -525,11 +525,26 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **[Safety]** Results are ordered by verdict, then fewest missing-workup items, then relevance, never by the model's self-reported confidence, and are presented as unreviewed recommendations pending clinician sign-off (US-4.2).
     * **[Compliance]** A search is attributable to an identified person and audited once for the search and once per stored evaluation, together or not at all.
     * **Given** one trial's evaluation fails, **then** that trial is reported as failed and the others are still returned.
-  * **Implementation & Guardrails (planned):**
-    * **Endpoint.** `POST /api/v1/eligibility/patient-searches` (`patient_id`, `top_k`, `radius_miles`) → the search summary and evaluated trials; identified actor via `ClinicalActorContextDep`; audited as a search event plus `MATCH_EVALUATED` per stored evaluation. The route name is confirmed at implementation.
-    * **Reuse, not re-implementation.** Retrieval from US-3.1, the decide-then-record path from US-2.4 (shared with US-3.3), and site distance from `app/domain/site_distance.py`. Planned tests: `test_search_verdicts_equal_single_pair_verdicts`, `test_search_reports_total_candidates_beyond_top_k`, `test_search_reuses_current_matches`.
-  * **Open Decisions:**
-    1. **Limits.** *Proposed:* 10 trials by default, 50 at most. The concurrency bound, the cap rule and reuse follow decision D-13.
+  * **Implementation & Guardrails:**
+    * **Contract.** `POST /api/v1/eligibility/patient-searches` (`PatientSearchRequest` → `PatientSearchRead`: run counts plus results, every entry `PENDING_REVIEW`). `X-Actor-ID` required (`ClinicalActorContextDep`); a missing actor or out-of-range limit is `422` and writes nothing; an unknown patient `404`. *Verified by* `test_patient_search_returns_results_and_audits_the_coordinator`, `test_patient_search_without_actor_is_422_and_writes_nothing`.
+    * **One retrieval path** (D-1, D-4). `PatientSearchService` (`app/services/patient_search_service.py`) takes candidates from `CandidateTrialService.select_candidate_trials()`, shared with the US-3.1 endpoint, so only the hard rules exclude. *Verified by* `test_only_hard_rules_exclude_trials` (seen to fail with a missing sex excluding).
+    * **One decision path** (D-1, D-14). Pairs are decided and recorded through `MatchEvaluationService` (`app/services/match_evaluation_service.py`), whose `decide_many()` holds the concurrency bound both batches share (D-13). *Verified by* `test_search_verdicts_equal_single_pair_verdicts` (seen to fail with the search recording a different `force_llm`), `test_model_calls_never_exceed_the_concurrency_bound` (seen to fail unbounded).
+    * **Reuse** (D-13, D-14, D-15). `app/domain/patient_search.py` (pure) applies the batch rule shared with US-3.3, `is_reusable()`. *Verified by* `test_search_reuses_current_matches` (seen to fail with reuse off), `test_search_re_evaluates_a_trial_whose_facts_changed`, `test_search_re_evaluates_ai_verdicts_from_another_model` (both seen to fail with their check removed).
+    * **Relevance orders, never excludes** (D-4). Pending trials are evaluated most relevant first, the rest counted as not evaluated; results sort by verdict, missing-workup flags, relevance, NCT ID. Confidence is not in the result. *Verified by* `test_search_reports_candidates_beyond_the_cap` (seen to fail with relevance order ignored), `test_results_order_ignores_model_confidence` (seen to fail without the relevance tie-break).
+    * **Sites** (D-2, US-3.2). Up to 3 nearest recruiting sites per result; a trial with none in range, or a patient without a location, is listed and flagged; unmeasured sites are counted. *Verified by* `test_trial_without_a_site_in_radius_is_listed_not_dropped` (seen to fail with it dropped), `test_patient_without_a_location_still_gets_every_result` (seen to fail with the results dropped and with the flag removed).
+    * **Per-patient lock** (`TrialMatchRepository`), so two searches for one patient cannot race on the same match rows. *Verified by* `test_search_takes_the_per_patient_lock` (seen to fail without it).
+    * **Audit and privacy** (D-5, D-8). One `PATIENT_SEARCH` entry plus `MATCH_EVALUATED` per stored evaluation, in one transaction; location never reaches the response, ledger, provider requests or logs. *Verified by* `test_search_is_audited_once_and_each_stored_match_once`, `test_search_log_and_response_carry_no_patient_location`.
+    * **Failures** (D-9). A failed trial is reported and writes nothing. *Verified by* `test_one_failed_trial_does_not_abort_the_search`, `test_search_without_openai_still_records_hard_rule_decisions`.
+    * **Accepted limitations.**
+      * One synchronous request: about 1.5 minutes at the default 10, 7 at the cap of 50.
+      * A search and a screening storing the same pair at once hold different locks; the later fails on the unique pair and writes nothing.
+      * The audit entry does not name hard-rule-excluded trials; they follow from the audited chart and trial versions.
+  * **Decisions** (2026-12-07):
+    * Limits: 10 new evaluations per search by default, 50 at most, as proposed; 3 nearest sites per result.
+    * The field is `max_trials`, not `top_k`: like `max_candidates` it caps new evaluations, and reused results are listed beyond it.
+    * Ineligible verdicts are counted, not listed, as in US-3.3; `GET /eligibility/matches` lists them.
+    * A per-patient lock, not per-trial locks: waiting minutes behind a screening is worse at the point of care than a rare failed request.
+    * Retrieval and the concurrent fan-out were factored out for this second caller (D-11); the OpenAPI document of existing endpoints diffed identical. The search lives only in the audit ledger (no migration).
 
 ---
 

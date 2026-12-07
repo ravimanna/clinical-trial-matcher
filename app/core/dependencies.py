@@ -42,6 +42,7 @@ from app.services.candidate_trial_service import CandidateTrialService
 from app.services.cohort_screening_service import CohortScreeningService
 from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
+from app.services.patient_search_service import PatientSearchService
 from app.services.reference_data_service import ReferenceDataService
 from app.services.study_service import StudyService
 from app.services.study_site_service import StudySiteService
@@ -212,6 +213,30 @@ def get_cohort_screening_service(
     )
 
 
+def get_patient_search_service(
+    synthetic_patient_repository: Annotated[
+        SyntheticPatientRepository, Depends(_get_synthetic_patient_repository)
+    ],
+    study_repository: Annotated[StudyRepository, Depends(_get_study_repository)],
+    trial_match_repository: Annotated[TrialMatchRepository, Depends(_get_trial_match_repository)],
+    zip_centroid_repository: Annotated[
+        ZipCentroidRepository, Depends(_get_zip_centroid_repository)
+    ],
+    audit_log_repository: Annotated[AuditLogRepository, Depends(_get_audit_log_repository)],
+    reasoner: Annotated[LLMClinicalReasoner | None, Depends(_get_llm_clinical_reasoner)],
+    embedding_client: Annotated[EmbeddingClient | None, Depends(_get_embedding_client)],
+) -> PatientSearchService:
+    return PatientSearchService(
+        synthetic_patient_repository,
+        study_repository,
+        trial_match_repository,
+        zip_centroid_repository,
+        audit_log_repository,
+        reasoner,
+        embedding_client,
+    )
+
+
 def get_candidate_trial_service(
     synthetic_patient_repository: Annotated[
         SyntheticPatientRepository, Depends(_get_synthetic_patient_repository)
@@ -253,6 +278,7 @@ SyntheticPatientServiceDep = Annotated[
 ]
 EligibilityServiceDep = Annotated[EligibilityService, Depends(get_eligibility_service)]
 CohortScreeningServiceDep = Annotated[CohortScreeningService, Depends(get_cohort_screening_service)]
+PatientSearchServiceDep = Annotated[PatientSearchService, Depends(get_patient_search_service)]
 CandidateTrialServiceDep = Annotated[CandidateTrialService, Depends(get_candidate_trial_service)]
 StudySiteServiceDep = Annotated[StudySiteService, Depends(get_study_site_service)]
 ReferenceDataServiceDep = Annotated[ReferenceDataService, Depends(get_reference_data_service)]

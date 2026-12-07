@@ -10,7 +10,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.eligibility import (
     EligibilityStatus,
@@ -24,6 +24,7 @@ from app.schemas.study_site import (
     SITE_RADIUS_DEFAULT_MILES,
     SITE_RADIUS_MAX_MILES,
     DistanceBasis,
+    NearestSiteStatus,
     StudySiteRead,
 )
 
@@ -79,14 +80,30 @@ class ScreeningPatientRecord(BaseModel):
 
 
 class ExistingMatchRecord(BaseModel):
-    """Internal: a stored match for the trial, with the fingerprints of the inputs it judged."""
+    """Internal: a stored match, with the fingerprints of the inputs it judged.
 
-    model_config = ConfigDict(frozen=True)
+    Built with `model_validate()` from a `TrialMatch` loaded with its summary columns, as for
+    `TrialMatchSummaryRead`, which becomes `summary`.
+    """
+
+    model_config = ConfigDict(frozen=True, from_attributes=True)
 
     summary: TrialMatchSummaryRead
     evaluated_patient_sha256: str | None = None
     evaluated_study_sha256: str | None = None
     reasoning_version: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_stored_match(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return data
+        return {
+            "summary": TrialMatchSummaryRead.model_validate(data),
+            "evaluated_patient_sha256": data.evaluated_patient_sha256,
+            "evaluated_study_sha256": data.evaluated_study_sha256,
+            "reasoning_version": data.reasoning_version,
+        }
 
 
 class ScreeningPlan(BaseModel):
@@ -99,12 +116,6 @@ class ScreeningPlan(BaseModel):
     reused: list[ExistingMatchRecord] = Field(default_factory=list)
     # Candidates needing a new evaluation, in the order they should be evaluated.
     pending_patient_ids: list[str] = Field(default_factory=list)
-
-
-class NearestSiteStatus(StrEnum):
-    WITHIN_RADIUS = "WITHIN_RADIUS"
-    NONE_WITHIN_RADIUS = "NONE_WITHIN_RADIUS"
-    PATIENT_LOCATION_UNKNOWN = "PATIENT_LOCATION_UNKNOWN"
 
 
 class CandidateSource(StrEnum):

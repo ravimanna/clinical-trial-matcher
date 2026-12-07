@@ -9,6 +9,7 @@ from app.domain.site_distance import (
     MAX_ZIP_CENTRE_OFFSET_MILES,
     geo_point,
     haversine_miles,
+    nearest_measured_sites,
     normalize_zip,
     resolve_patient_location,
     select_nearby_sites,
@@ -18,6 +19,7 @@ from app.schemas.study_site import (
     DistanceStatus,
     GeoPoint,
     LocationPrecision,
+    NearestSiteStatus,
     PatientLocationPrecision,
     StudySiteRecord,
 )
@@ -308,3 +310,30 @@ def test_zip_codes_to_look_up_cover_us_sites_and_the_patient() -> None:
 
     assert zip_codes_to_look_up(sites, "19104") == {"02215", "02138", "19104"}
     assert zip_codes_to_look_up([], None) == set()
+
+
+def test_nearest_measured_sites_skip_unknown_distances_and_say_why_when_empty() -> None:
+    nearby = select_nearby_sites(
+        [_site("Worcester", WORCESTER), _site("Unmapped", None), _site("Cambridge", CAMBRIDGE)],
+        BOSTON,
+        radius_miles=100,
+        recruiting_only=True,
+    )
+    unmapped_only = select_nearby_sites(
+        [_site("Unmapped", None)], BOSTON, radius_miles=100, recruiting_only=True
+    )
+    no_patient = select_nearby_sites(
+        [_site("Cambridge", CAMBRIDGE)], None, radius_miles=100, recruiting_only=True
+    )
+
+    sites, status = nearest_measured_sites(nearby, limit=1)
+    assert (_names(sites), status) == (["Cambridge"], NearestSiteStatus.WITHIN_RADIUS)
+    assert _names(nearest_measured_sites(nearby, limit=5)[0]) == ["Cambridge", "Worcester"]
+    assert nearest_measured_sites(unmapped_only, limit=3) == (
+        [],
+        NearestSiteStatus.NONE_WITHIN_RADIUS,
+    )
+    assert nearest_measured_sites(no_patient, limit=3) == (
+        [],
+        NearestSiteStatus.PATIENT_LOCATION_UNKNOWN,
+    )

@@ -1,5 +1,6 @@
 """Idempotent persistence of the latest evaluation per (patient, study) pair (US-2.4), and the
-per-trial reads and lock cohort screening needs (US-3.3)."""
+batch reads and locks of cohort screening (US-3.3, per trial) and patient search (US-3.4, per
+patient)."""
 
 import uuid
 from collections.abc import Callable
@@ -33,6 +34,8 @@ _SUMMARY_ONLY = [
 # Arbitrary app-wide key for pg_advisory_xact_lock(key, hashtext(study)): serializes screenings
 # of one trial, which would otherwise race to insert the same (patient, study) match row.
 _SCREENING_LOCK_KEY = 72_002
+# Likewise for patient search: serializes searches for one patient.
+_PATIENT_SEARCH_LOCK_KEY = 72_003
 
 # Natural keys and title for the DTOs; `updated_at` / `last_synced_at` feed `is_stale`.
 _PATIENT_KEYS = (SyntheticPatient.patient_id, SyntheticPatient.updated_at)
@@ -168,5 +171,23 @@ class TrialMatchRepository:
             .options(*_SUMMARY_ONLY)
             .where(TrialMatch.study_id == study_id)
             .order_by(SyntheticPatient.patient_id)
+        )
+        return list(result)
+
+    async def lock_patient_for_search(self, synthetic_patient_id: uuid.UUID) -> None:
+        """Hold the patient's search lock until this transaction ends; a concurrent search for the
+        same patient waits, then reuses what the first one stored."""
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(:key, hashtext(:patient_id))"),
+            {"key": _PATIENT_SEARCH_LOCK_KEY, "patient_id": str(synthetic_patient_id)},
+        )
+
+    async def list_for_patient(self, synthetic_patient_id: uuid.UUID) -> list[TrialMatch]:
+        """Every stored match for the patient, summary columns and input fingerprints only."""
+        result = await self._session.scalars(
+            _with_parent_keys(select(TrialMatch))
+            .options(*_SUMMARY_ONLY)
+            .where(TrialMatch.synthetic_patient_id == synthetic_patient_id)
+            .order_by(Study.nct_id)
         )
         return list(result)

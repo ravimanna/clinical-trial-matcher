@@ -19,7 +19,7 @@ The recorded-fact rules (recruiting status, age, sex) live only in `app/domain/e
 **Why:** If two copies of a safety rule disagree, the same patient can be excluded by one path and admitted by another. The domain layer's import guardrail also proves these rules do no I/O.
 
 ### D-2. Missing data never decides anything
-*2026-12-04, extended 2026-12-07 · US-1.1, US-2.2, US-2.3, US-3.1, US-3.2, US-3.3*
+*2026-12-04, extended 2026-12-07 · US-1.1, US-2.2, US-2.3, US-3.1, US-3.2, US-3.3, US-3.4*
 
 An absent value can neither exclude a patient nor clear a criterion. It is surfaced as a named gap instead:
 
@@ -31,6 +31,7 @@ An absent value can neither exclude a patient nor clear a criterion. It is surfa
 | A trial's searchable representation | Listed after the ranked trials, flagged unranked | US-3.1 |
 | Site or patient coordinates | Listed and flagged "distance unknown", never zero or dropped | US-3.2 |
 | A screening candidate's nearest site | Shortlisted after those with one, flagged; never dropped | US-3.3 |
+| A searched trial's nearest sites | Listed with the status flagged and unmeasured sites counted; never dropped | US-3.4 |
 
 **Why:** A charting gap or an incomplete registry record must never cost a patient a trial. A real gap goes to a human with a request for the missing workup.
 
@@ -73,7 +74,7 @@ Each match points to the `PATIENT_SEEDED` and `STUDY_INGESTED` audit entries for
 **Why:** It keeps one copy of the clinical data per chart version instead of one per evaluation, which matters once real patient data is involved. A reviewer still sees exactly what the verdict was judged against.
 
 ### D-8. Patient data never leaves through logs, errors or the AI payload
-*2026-12-04, extended 2026-12-07 · US-0.1a, US-0.1b, US-2.3, US-3.1, US-3.2, US-3.3*
+*2026-12-04, extended 2026-12-07 · US-0.1a, US-0.1b, US-2.3, US-3.1, US-3.2, US-3.3, US-3.4*
 
 * Logs carry identifiers, verdicts, counts and latency only.
 * Exceptions are logged by type and stack frames, without messages, outside `local`.
@@ -101,7 +102,7 @@ Without `OPENAI_API_KEY`, anything that needs no model keeps working: hard-rule 
 *2026-12-04 · US-2.4, US-3.3, US-4.2, US-5.1*
 
 A split of `EligibilityService` into a separate decision engine, an input-provenance component and a reasoner Protocol was tried and reverted. Each split is scheduled for the story that first needs it:
-* The decide-without-persisting path: US-3.3 (done 2026-12-07: `MatchEvaluationService`).
+* The decide-without-persisting path: US-3.3 (done 2026-12-07: `MatchEvaluationService`; its batch fan-out joined it with US-3.4).
 * `TrialMatchService` for review reads: US-4.2.
 * The reasoner Protocol and the PII-scrubbing wrapper: US-5.1.
 
@@ -117,7 +118,7 @@ There is no separate design document. Each story's *Implementation & Guardrails*
 ### D-13. Batch evaluation is capped, bounded and resumable
 *2026-12-07 · US-3.3, US-3.4 · resolves O-3 · reuse rule amended by D-14*
 
-Batch evaluations run at most 5 model calls at once. Each run is capped on the evaluations it newly stores, whether or not the model runs. Results that are still current (not stale, with the same chart and trial fingerprints) are reused, and they don't count against the cap, so running again continues where the last run stopped. Every response counts the candidates beyond the cap as not evaluated (D-4). Cohort screening: 20 per run by default, 50 at most. Patient search keeps its own default, still proposed in US-3.4.
+Batch evaluations run at most 5 model calls at once. Each run is capped on the evaluations it newly stores, whether or not the model runs. Results that are still current (not stale, with the same chart and trial fingerprints) are reused, and they don't count against the cap, so running again continues where the last run stopped. Every response counts the candidates beyond the cap as not evaluated (D-4). Cohort screening: 20 per run by default, 50 at most. Patient search keeps its own default (US-3.4: 10 by default, 50 at most, settled 2026-12-07).
 
 **Why:** Capping writes, not only model calls, bounds cost and ledger growth even when no model runs (for example, a trial without criteria text). Reusing only results that match on content means a resumed run never trusts a verdict judged against a different chart or trial.
 

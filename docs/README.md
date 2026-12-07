@@ -166,6 +166,7 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 |---|---|---|
 | `GET` | `/health` | Liveness check |
 | `POST` | `/api/v1/studies/ingest` | Fetch, normalize and upsert studies by NCT ID. Returns `fetched`, `created`, `updated` and `nct_ids`. |
+| `POST` | `/api/v1/studies/embeddings/refresh` | Embed trials whose searchable representation is missing or out of date (US-3.1) |
 | `GET` | `/api/v1/studies` | Paginated study catalog |
 | `GET` | `/api/v1/studies/{nct_id}` | Study detail with its canonical facilities |
 | `GET` | `/api/v1/facilities` | Paginated facility directory, with optional `state` and `city` filters |
@@ -175,16 +176,19 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | `POST` | `/api/v1/patients/generate` | Build and seed patients from a scenario template |
 | `GET` | `/api/v1/patients` | Paginated synthetic patient directory |
 | `GET` | `/api/v1/patients/{patient_id}` | Full synthetic patient profile |
+| `GET` | `/api/v1/patients/{patient_id}/candidate-trials` | Recruiting trials the hard rules admit for the patient, most relevant first; never evaluated or stored (US-3.1) |
+| `POST` | `/api/v1/eligibility/evaluate` | Hard rules, then AI clause reasoning, for one (patient, trial) pair; stored and audited. Requires `X-Actor-ID` (US-2.4). |
+| `POST` | `/api/v1/eligibility/cohort-screenings` | Screen every registry patient against one trial: a shortlist ordered by verdict, missing workup and nearest site (US-3.3) |
+| `POST` | `/api/v1/eligibility/patient-searches` | Evaluate one patient's most relevant trials: results ordered by verdict, missing workup and relevance, each with its nearest sites (US-3.4) |
+| `GET` | `/api/v1/eligibility/matches` | Paginated match assessments, filterable by patient, trial and verdict |
+| `GET` | `/api/v1/eligibility/matches/{match_id}` | One assessment for review: criteria, chart and trial facts as evaluated, with integrity and change checks |
 | `GET` | `/api/v1/audit-logs` | Paginated audit trail, filterable by `entity_type`, `entity_id` and `action`. Each row includes `integrity_verified`. |
 
 ### Planned
 
 | Method | Path | Story |
 |---|---|---|
-| `POST` | `/api/v1/eligibility/evaluate` | US-2.4: pre-filter and LLM evaluation for a (patient, trial) pair |
-| `GET` | `/api/v1/eligibility/matches` | US-2.4: paginated match assessments |
-| `POST` | `/api/v1/matches/screen-cohort` | US-3.3: rank patients for one trial |
-| `POST` | `/api/v1/matches/review` | US-4.2: resume the HITL gate with a signed determination |
+| `POST` | `/api/v1/eligibility/matches/{match_id}/review` | US-4.2: resume the HITL gate with a signed determination |
 
 ### Conventions
 
@@ -251,7 +255,7 @@ alembic check                 # confirms there is no drift between models and mi
 | 0 | Clean Architecture scaffold, RFC 7807 errors, JSON logging, Postgres + pgvector, Alembic | ✅ Done |
 | 1 | ClinicalTrials.gov v2 client, idempotent ingest, facility MDM, catalog APIs, audit ledger and integrity API | ✅ Done |
 | 2 | Synthetic patient registry, deterministic pre-filter, structured LLM reasoning, eligibility API | ✅ Done |
-| 3 | Two-stage hybrid retrieval (SQL + pgvector) ✅, Haversine site ranking ✅, reverse cohort screening, point-of-care trial search | 🔄 In progress |
+| 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening, point-of-care trial search | ✅ Done |
 | 4 | LangGraph HITL workflow, multi-turn Co-Pilot, MCP tool server | Planned |
 | 5 | PII scrubber, two-pane Streamlit UI, GitHub Actions CI, Docker and AWS ECS/Fargate deployment, demo video | Planned |
 

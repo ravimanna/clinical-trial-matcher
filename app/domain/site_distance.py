@@ -19,6 +19,7 @@ from app.schemas.study_site import (
     GeoPoint,
     LocationPrecision,
     NearbySites,
+    NearestSiteStatus,
     PatientLocationPrecision,
     StudySiteRead,
     StudySiteRecord,
@@ -198,3 +199,19 @@ def select_nearby_sites(
         beyond_radius_count=len(measured) - len(within),
         not_recruiting_count=not_recruiting_count,
     )
+
+
+def nearest_measured_sites(
+    nearby: NearbySites, limit: int
+) -> tuple[list[StudySiteRead], NearestSiteStatus]:
+    """The `limit` nearest measured sites within the radius, and why there are none if none.
+
+    Sites of unknown distance are never among them (no distance to rank by), but the caller still
+    lists the trial or patient: an empty result is a status, never a reason to drop anyone.
+    """
+    if not nearby.patient_location_known:
+        return [], NearestSiteStatus.PATIENT_LOCATION_UNKNOWN
+    measured = [site for site in nearby.sites if site.distance_status is DistanceStatus.MEASURED]
+    if not measured:
+        return [], NearestSiteStatus.NONE_WITHIN_RADIUS
+    return measured[:limit], NearestSiteStatus.WITHIN_RADIUS

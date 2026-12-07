@@ -6,8 +6,8 @@ One request, one transaction, in three phases so the session is never shared acr
    The screening rules (`app/domain/cohort_screening.py`) then exclude on hard rules only, reuse
    results that judged exactly today's chart and trial, and order the rest.
 2. Decide, concurrently and outside the session: up to `max_candidates` pairs go through
-   `MatchEvaluationService.decide()`, the same path as a single evaluation (US-2.4), with at most
-   `max_concurrent_model_calls` in flight. An upstream failure fails that candidate only.
+   `MatchEvaluationService.decide_many()`, the same path as a single evaluation (US-2.4), with at
+   most `max_concurrent_model_calls` in flight. An upstream failure fails that candidate only.
 3. Write, sequentially: each decision through `MatchEvaluationService.record()`, then one
    `COHORT_SCREENING` audit entry for the run, all committed with the request.
 
@@ -15,7 +15,6 @@ A patient's location is used only to measure site distance: it is never sent to 
 logged, or returned.
 """
 
-import asyncio
 import logging
 import time
 import uuid
@@ -54,24 +53,23 @@ from app.schemas.cohort_screening import (
     CohortScreeningRequest,
     ExistingMatchRecord,
     FailedCandidate,
-    NearestSiteStatus,
     PatientLocation,
     ShortlistEntry,
 )
 from app.schemas.eligibility import (
-    EligibilityEvaluation,
     EligibilityStatus,
     PatientClinicalContext,
     StudyEvaluationRecord,
     TrialMatchSummaryRead,
 )
-from app.schemas.study_site import StudySiteRead
-from app.services.match_evaluation_service import MatchEvaluationService
+from app.schemas.study_site import NearestSiteStatus, StudySiteRead
+from app.services.match_evaluation_service import (
+    MAX_CONCURRENT_MODEL_CALLS,
+    MatchEvaluationService,
+)
 
 logger = logging.getLogger(__name__)
 
-# Decision D-13: one bound on concurrent model calls for every batch evaluation.
-MAX_CONCURRENT_MODEL_CALLS = 5
 COHORT_SCREENING_REASON = "Cohort screening: hard rules for every registry patient, then evaluation"
 
 
@@ -119,7 +117,10 @@ class CohortScreeningService:
 
         patients = {p.chart.patient_id: p for p in await self._patients.list_for_screening()}
         existing = {
-            match.summary.patient_id: match for match in await self._existing_matches(study.id)
+            match.summary.patient_id: match
+            for match in map(
+                ExistingMatchRecord.model_validate, await self._matches.list_for_study(study.id)
+            )
         }
         plan = plan_screening(
             study_record,
@@ -136,7 +137,10 @@ class CohortScreeningService:
         ordered = order_for_evaluation(plan.pending_patient_ids, distances)
         selected, beyond_cap = ordered[: request.max_candidates], ordered[request.max_candidates :]
 
-        decisions = await self._decide_all(study_record, [patients[pid].chart for pid in selected])
+        decisions = await self._evaluations.decide_many(
+            [(study_record, patients[pid].chart) for pid in selected],
+            max_concurrent=self._max_concurrent_model_calls,
+        )
         evaluated: list[TrialMatchSummaryRead] = []
         failed: list[FailedCandidate] = []
         for patient_id, decision in zip(selected, decisions, strict=True):
@@ -228,17 +232,6 @@ class CohortScreeningService:
         )
         return result
 
-    async def _existing_matches(self, study_id: uuid.UUID) -> list[ExistingMatchRecord]:
-        return [
-            ExistingMatchRecord(
-                summary=TrialMatchSummaryRead.model_validate(match),
-                evaluated_patient_sha256=match.evaluated_patient_sha256,
-                evaluated_study_sha256=match.evaluated_study_sha256,
-                reasoning_version=match.reasoning_version,
-            )
-            for match in await self._matches.list_for_study(study_id)
-        ]
-
     async def _similarity(
         self, study_id: uuid.UUID, charts: Sequence[PatientClinicalContext]
     ) -> dict[str, float] | None:
@@ -266,34 +259,6 @@ class CohortScreeningService:
             chart.patient_id: cosine_distance(vector, trial_vector)
             for chart, vector in zip(charts, vectors, strict=True)
         }
-
-    async def _decide_all(
-        self, study: StudyEvaluationRecord, charts: Sequence[PatientClinicalContext]
-    ) -> list[EligibilityEvaluation | ExternalIntegrationError]:
-        """Every decision, at most `max_concurrent_model_calls` at once; none touches the session.
-
-        An upstream failure is returned in that candidate's place, so the rest of the run goes on.
-        """
-        semaphore = asyncio.Semaphore(self._max_concurrent_model_calls)
-
-        async def decide(
-            chart: PatientClinicalContext,
-        ) -> EligibilityEvaluation | ExternalIntegrationError:
-            async with semaphore:
-                try:
-                    return await self._evaluations.decide(study, chart, force_llm=False)
-                except ExternalIntegrationError as exc:
-                    logger.warning(
-                        "cohort_screening.candidate_failed",
-                        extra={
-                            "nct_id": study.nct_id,
-                            "patient_id": chart.patient_id,
-                            "cohort_screening_error_code": exc.error_code,
-                        },
-                    )
-                    return exc
-
-        return list(await asyncio.gather(*(decide(chart) for chart in charts)))
 
     async def _nearest_sites(
         self, nct_id: str, locations: Sequence[PatientLocation], *, radius_miles: float

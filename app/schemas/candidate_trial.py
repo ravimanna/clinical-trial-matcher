@@ -61,6 +61,16 @@ class CandidateTrialRead(BaseModel):
     )
 
 
+class CandidateTrialSelection(BaseModel):
+    """Internal result of retrieval: every candidate trial, most relevant first."""
+
+    model_config = ConfigDict(frozen=True)
+
+    candidates: list[CandidateTrialRead] = Field(default_factory=list)
+    scanned: int  # trials the SQL pre-step returned, before the hard rules
+    ranking_applied: bool
+
+
 class PaginatedCandidateTrialsResponse(Page[CandidateTrialRead]):
     total: int = Field(
         description=(

@@ -86,15 +86,16 @@ def openai_error_response(status_code: int, code: str, message: str) -> httpx.Re
     )
 
 
-class PatientKeyedChatTransport:
-    """Answers each `/chat/completions` request by the patient it is about, so concurrent calls
-    (cohort screening, US-3.3) get deterministic answers whatever order they arrive in.
+class KeyedChatTransport:
+    """Answers each `/chat/completions` request by a key found in its body, so concurrent calls
+    (cohort screening, US-3.3; patient search, US-3.4) get deterministic answers whatever order
+    they arrive in. Subclasses name the key.
 
-    Records the patients asked about, and the most requests ever in flight at once: each request
+    Records the keys asked about, and the most requests ever in flight at once: each request
     yields to the event loop a few times before answering, so overlapping calls really overlap.
     """
 
-    _PATIENT_ID = re.compile(r'\\?"patient_id\\?":\s*\\?"(SYNTH-PT-[\w-]+)')
+    _KEY: re.Pattern[str]
 
     def __init__(
         self,
@@ -103,18 +104,18 @@ class PatientKeyedChatTransport:
     ) -> None:
         self._responses = dict(responses or {})
         self._default = default
-        self.patient_ids: list[str] = []
+        self.keys: list[str] = []
         self.request_bodies: list[str] = []
         self._in_flight = 0
         self.peak_in_flight = 0
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         body = request.content.decode()
-        match = self._PATIENT_ID.search(body)
+        match = self._KEY.search(body)
         if match is None:
-            raise AssertionError("chat request names no synthetic patient")
-        patient_id = match.group(1)
-        self.patient_ids.append(patient_id)
+            raise AssertionError(f"chat request has no {self._KEY.pattern}")
+        key = match.group(1)
+        self.keys.append(key)
         self.request_bodies.append(body)
         self._in_flight += 1
         self.peak_in_flight = max(self.peak_in_flight, self._in_flight)
@@ -123,17 +124,37 @@ class PatientKeyedChatTransport:
                 await asyncio.sleep(0)  # yield only: lets other calls start, waits for no time
         finally:
             self._in_flight -= 1
-        if patient_id in self._responses:
-            return self._responses[patient_id]
+        if key in self._responses:
+            return self._responses[key]
         if self._default is None:
-            raise AssertionError(f"unexpected chat request for {patient_id}")
+            raise AssertionError(f"unexpected chat request for {key}")
         return chat_completion_response(self._default)
 
     def as_mock(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handler)
 
 
-def fake_reasoner(transport: ScriptedTransport | PatientKeyedChatTransport) -> LLMClinicalReasoner:
+class PatientKeyedChatTransport(KeyedChatTransport):
+    """Keyed by the synthetic patient a request is about (one trial, many patients)."""
+
+    _KEY = re.compile(r'\\?"patient_id\\?":\s*\\?"(SYNTH-PT-[\w-]+)')
+
+    @property
+    def patient_ids(self) -> list[str]:
+        return self.keys
+
+
+class TrialKeyedChatTransport(KeyedChatTransport):
+    """Keyed by the trial a request is about (one patient, many trials)."""
+
+    _KEY = re.compile(r'\\?"nct_id\\?":\s*\\?"(NCT\d{8})')
+
+    @property
+    def nct_ids(self) -> list[str]:
+        return self.keys
+
+
+def fake_reasoner(transport: ScriptedTransport | KeyedChatTransport) -> LLMClinicalReasoner:
     client = AsyncOpenAI(
         api_key="test-key",
         base_url=TEST_OPENAI_BASE_URL,

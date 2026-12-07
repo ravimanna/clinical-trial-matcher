@@ -174,3 +174,17 @@ async def test_list_for_screening_keeps_the_location_out_of_the_chart(
     assert "02115" not in second.chart.model_dump_json()
     assert "42.3376" not in second.chart.model_dump_json()
     assert (records[0].location.zip_code, records[0].location.latitude) == (None, None)
+
+
+async def test_get_screening_record_reads_one_patient_with_location_kept_apart(
+    db_session: AsyncSession,
+) -> None:
+    repository = SyntheticPatientRepository(db_session)
+    await repository.upsert_patient(_input("SYNTH-PT-902"))
+
+    record = await repository.get_screening_record("SYNTH-PT-902")
+
+    assert record is not None
+    assert (record.chart.patient_id, record.location.zip_code) == ("SYNTH-PT-902", "02115")
+    assert "02115" not in record.chart.model_dump_json()
+    assert await repository.get_screening_record("SYNTH-PT-903") is None

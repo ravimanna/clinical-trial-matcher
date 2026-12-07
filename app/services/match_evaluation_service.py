@@ -3,15 +3,19 @@
 `decide()` reaches the verdict without touching the database: deterministic pre-filter (US-2.2)
 → LLM clause reasoning (US-2.3, skipped when the pre-filter fails unless `force_llm`, and always
 skipped when the trial has no criteria text) → final verdict (`app/domain/eligibility_verdict.py`).
-Because it holds no session, a batch caller can run many decisions concurrently.
+Because it holds no session, a batch caller can run many decisions concurrently: `decide_many()`
+is that fan-out, with the one concurrency bound every batch shares (decision D-13).
 
 `record()` upserts the pair's `TrialMatch` and appends its `MATCH_EVALUATED` audit entry in the
 caller's transaction. Callers decide before they record, so an upstream failure leaves nothing
-behind, and every caller (single pair, cohort screening) stores byte-identical results.
+behind, and every caller (single pair, cohort screening, patient search) stores byte-identical
+results.
 """
 
+import asyncio
 import logging
 import uuid
+from collections.abc import Sequence
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -27,6 +31,7 @@ from app.core.audit_events import (
     AUDIT_ENTITY_TRIAL_MATCH,
 )
 from app.core.clock import utc_now
+from app.core.exceptions import ExternalIntegrationError
 from app.domain.eligibility_criteria import split_eligibility_criteria
 from app.domain.eligibility_prefilter import evaluate_prefilter
 from app.domain.eligibility_verdict import (
@@ -51,6 +56,8 @@ from app.schemas.eligibility import (
 
 logger = logging.getLogger(__name__)
 
+# Decision D-13: one bound on concurrent model calls for every batch evaluation.
+MAX_CONCURRENT_MODEL_CALLS = 5
 
 RecordT = TypeVar("RecordT", bound=BaseModel)
 
@@ -112,6 +119,38 @@ class MatchEvaluationService:
             reason_for_change=LLM_REASON if prefilter.passed else FORCED_LLM_REASON,
             **evaluated_criteria_record(trial),
         )
+
+    async def decide_many(
+        self,
+        pairs: Sequence[tuple[StudyEvaluationRecord, PatientClinicalContext]],
+        *,
+        max_concurrent: int = MAX_CONCURRENT_MODEL_CALLS,
+    ) -> list[EligibilityEvaluation | ExternalIntegrationError]:
+        """Every pair's verdict, in input order, with at most `max_concurrent` in flight.
+
+        An upstream failure is returned in that pair's place, so one failure never aborts a batch.
+        Touches no session, so the decisions may overlap.
+        """
+        semaphore = asyncio.Semaphore(max_concurrent)
+
+        async def decide(
+            study: StudyEvaluationRecord, patient: PatientClinicalContext
+        ) -> EligibilityEvaluation | ExternalIntegrationError:
+            async with semaphore:
+                try:
+                    return await self.decide(study, patient, force_llm=False)
+                except ExternalIntegrationError as exc:
+                    logger.warning(
+                        "eligibility.decision_failed",
+                        extra={
+                            "nct_id": study.nct_id,
+                            "patient_id": patient.patient_id,
+                            "eligibility_error_code": exc.error_code,
+                        },
+                    )
+                    return exc
+
+        return list(await asyncio.gather(*(decide(study, patient) for study, patient in pairs)))
 
     async def record(
         self,

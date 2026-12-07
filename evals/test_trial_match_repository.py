@@ -206,3 +206,42 @@ async def test_lock_study_for_screening_holds_a_transaction_scoped_lock(
         {"study_id": str(study.id)},
     )
     assert held == 1
+
+
+async def test_list_for_patient_returns_that_patients_matches_with_their_fingerprints(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    other = await _parents(db_session, "SYNTH-PT-002", FEMALE_STUDY_NCT_ID)
+    second = await _parents(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+    first = await _parents(db_session, "SYNTH-PT-001", ALL_COMERS_STUDY_NCT_ID)
+    repository = TrialMatchRepository(db_session)
+    for patient, study in (other, second, first):
+        await repository.upsert_match(_input(patient, study, evaluated_study_sha256="s" * 64))
+    await db_session.commit()
+    db_session.expunge_all()
+
+    matches = await repository.list_for_patient(first[0].id)
+
+    assert [m.study.nct_id for m in matches] == [FEMALE_STUDY_NCT_ID, ALL_COMERS_STUDY_NCT_ID]
+    assert {m.evaluated_study_sha256 for m in matches} == {"s" * 64}
+    with pytest.raises(InvalidRequestError):
+        _ = matches[0].clause_evaluations  # summary columns only
+
+
+async def test_lock_patient_for_search_holds_a_transaction_scoped_lock(
+    db_session: AsyncSession,
+) -> None:
+    await seed_eligibility_fixtures(db_session)
+    patient, _ = await _parents(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+
+    await TrialMatchRepository(db_session).lock_patient_for_search(patient.id)
+
+    held = await db_session.scalar(
+        text(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 72003 "
+            "AND objid = hashtext(:patient_id)::oid AND pid = pg_backend_pid()"
+        ),
+        {"patient_id": str(patient.id)},
+    )
+    assert held == 1

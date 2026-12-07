@@ -273,3 +273,33 @@ async def test_list_sites_distinguishes_an_unknown_study_from_one_without_sites(
 
     assert await repository.list_sites(NCT_ID) == []
     assert await repository.list_sites("NCT09990099") is None
+
+
+async def test_list_sites_for_studies_reads_every_study_in_one_query(
+    db_session: AsyncSession,
+) -> None:
+    first, _ = await _upsert(db_session, _study(locations=[SITE_B]))
+    empty, _ = await _upsert(db_session, _study("NCT09990098", locations=[]))
+    await db_session.commit()
+
+    sites = await StudyRepository(db_session).list_sites_for_studies([first.id, empty.id])
+
+    assert [site.facility_name for site in sites[first.id]] == ["Synthetic Cancer Center"]
+    assert sites[empty.id] == []
+
+
+async def test_list_for_evaluation_loads_trial_facts_but_never_sites(
+    db_session: AsyncSession,
+) -> None:
+    await _upsert(db_session, _study(locations=[SITE_B]))
+    await _upsert(db_session, _study("NCT09990098", locations=[]))
+    await db_session.commit()
+    db_session.expunge_all()
+
+    studies = await StudyRepository(db_session).list_for_evaluation(
+        ["NCT09990098", NCT_ID, "NCT09990099"]
+    )
+
+    assert sorted(study.nct_id for study in studies) == sorted(["NCT09990098", NCT_ID])
+    with pytest.raises(InvalidRequestError):
+        _ = studies[0].study_facilities

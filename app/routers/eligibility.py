@@ -1,5 +1,5 @@
 """Eligibility endpoints: evaluate one pair and list matches (US-2.4), screen the registry for one
-trial (US-3.3). HTTP transport only."""
+trial (US-3.3), search the catalog for one patient (US-3.4). HTTP transport only."""
 
 import uuid
 
@@ -9,6 +9,7 @@ from app.core.dependencies import (
     ClinicalActorContextDep,
     CohortScreeningServiceDep,
     EligibilityServiceDep,
+    PatientSearchServiceDep,
 )
 from app.routers.pagination import DEFAULT_LIMIT, LimitQuery, OffsetQuery
 from app.routers.params import NctIdQuery, PatientIdQuery
@@ -20,6 +21,7 @@ from app.schemas.eligibility import (
     TrialMatchDetailRead,
     TrialMatchRead,
 )
+from app.schemas.patient_search import PatientSearchRead, PatientSearchRequest
 
 router = APIRouter(prefix="/eligibility", tags=["eligibility"])
 
@@ -62,6 +64,29 @@ async def screen_cohort(
     actor: ClinicalActorContextDep,
 ) -> CohortScreeningRead:
     return await service.screen_cohort(request, actor)
+
+
+@router.post(
+    "/patient-searches",
+    response_model=PatientSearchRead,
+    status_code=200,
+    description=(
+        "Search the trial catalog for one patient. Only the hard rules exclude a trial; up to "
+        "`max_trials` of the most relevant candidates are evaluated exactly as `/evaluate` would, "
+        "current results are reused, and the rest are counted as not yet evaluated (search again "
+        "to continue). Results are ordered by verdict, missing workup, then relevance, never by "
+        "model confidence; each shows its nearest recruiting sites, and every entry is an "
+        "unreviewed recommendation. Ineligible verdicts are counted here and listed by "
+        "`/matches`. Audited once for the search and once per stored evaluation. `X-Actor-ID` "
+        "is required."
+    ),
+)
+async def search_patient_trials(
+    request: PatientSearchRequest,
+    service: PatientSearchServiceDep,
+    actor: ClinicalActorContextDep,
+) -> PatientSearchRead:
+    return await service.search_trials(request, actor)
 
 
 @router.get("/matches", response_model=PaginatedTrialMatchesResponse)

@@ -6,6 +6,7 @@ from app.services.cohort_screening_service import CohortScreeningService
 from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
 from app.services.match_evaluation_service import MatchEvaluationService
+from app.services.patient_search_service import PatientSearchService
 from app.services.reference_data_service import ReferenceDataService
 from app.services.study_service import StudyService
 from app.services.study_site_service import StudySiteService
@@ -18,6 +19,7 @@ __all__ = [
     "EligibilityService",
     "FacilityService",
     "MatchEvaluationService",
+    "PatientSearchService",
     "ReferenceDataService",
     "StudyService",
     "StudySiteService",

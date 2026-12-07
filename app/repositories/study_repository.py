@@ -2,7 +2,7 @@
 candidate-trial retrieval reads (US-3.1) and site-location reads (US-3.2)."""
 
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 
 from sqlalchemy import Float, literal, or_, select
@@ -132,6 +132,18 @@ class StudyRepository:
             select(Study).where(Study.nct_id == nct_id).options(raiseload(Study.study_facilities))
         )
 
+    async def list_for_evaluation(self, nct_ids: Collection[str]) -> list[Study]:
+        """Several studies without their sites (see `get_for_evaluation`), by NCT ID."""
+        if not nct_ids:
+            return []
+        result = await self._session.scalars(
+            select(Study)
+            .where(Study.nct_id.in_(nct_ids))
+            .options(raiseload(Study.study_facilities))
+            .order_by(Study.nct_id)
+        )
+        return list(result)
+
     async def list_studies(self, *, limit: int = 20, offset: int = 0) -> tuple[list[Study], int]:
         # Summaries never expose sites; raiseload overrides the model's lazy="selectin" so a list
         # page does not load every site of every study (and fails loudly if anything tries).
@@ -209,8 +221,18 @@ class StudyRepository:
         study_id = await self._session.scalar(select(Study.id).where(Study.nct_id == nct_id))
         if study_id is None:
             return None
+        return (await self.list_sites_for_studies([study_id]))[study_id]
+
+    async def list_sites_for_studies(
+        self, study_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[StudySiteRecord]]:
+        """Every site of each study, in one query; a study without sites maps to an empty list."""
+        sites: dict[uuid.UUID, list[StudySiteRecord]] = {study_id: [] for study_id in study_ids}
+        if not sites:
+            return sites
         rows = await self._session.execute(
             select(
+                StudyFacility.study_id,
                 Facility.id.label("facility_id"),
                 Facility.facility_name,
                 Facility.city,
@@ -224,7 +246,9 @@ class StudyRepository:
                 StudyFacility.local_contact_email,
             )
             .join(Facility, StudyFacility.facility_id == Facility.id)
-            .where(StudyFacility.study_id == study_id)
-            .order_by(Facility.id)
+            .where(StudyFacility.study_id.in_(sites))
+            .order_by(StudyFacility.study_id, Facility.id)
         )
-        return [StudySiteRecord.model_validate(row) for row in rows]
+        for row in rows:
+            sites[row.study_id].append(StudySiteRecord.model_validate(row))
+        return sites

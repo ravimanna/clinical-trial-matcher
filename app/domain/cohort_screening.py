@@ -17,9 +17,9 @@ from collections.abc import Mapping, Sequence
 
 from app.domain.eligibility_prefilter import evaluate_prefilter
 from app.domain.input_fingerprint import record_sha256
+from app.domain.site_distance import nearest_measured_sites
 from app.schemas.cohort_screening import (
     ExistingMatchRecord,
-    NearestSiteStatus,
     ScreeningPatientRecord,
     ScreeningPlan,
     ShortlistEntry,
@@ -30,7 +30,7 @@ from app.schemas.eligibility import (
     PreFilterExclusionReason,
     StudyEvaluationRecord,
 )
-from app.schemas.study_site import DistanceStatus, NearbySites, StudySiteRead
+from app.schemas.study_site import NearbySites, NearestSiteStatus, StudySiteRead
 
 _VERDICT_RANK = {EligibilityStatus.ELIGIBLE: 0, EligibilityStatus.POTENTIALLY_ELIGIBLE: 1}
 
@@ -137,12 +137,8 @@ def order_for_evaluation(
 
 def nearest_site(nearby: NearbySites) -> tuple[StudySiteRead | None, NearestSiteStatus]:
     """The nearest measured site within the radius, and why there is none when there is none."""
-    if not nearby.patient_location_known:
-        return None, NearestSiteStatus.PATIENT_LOCATION_UNKNOWN
-    for site in nearby.sites:
-        if site.distance_status is DistanceStatus.MEASURED:
-            return site, NearestSiteStatus.WITHIN_RADIUS
-    return None, NearestSiteStatus.NONE_WITHIN_RADIUS
+    sites, status = nearest_measured_sites(nearby, limit=1)
+    return (sites[0] if sites else None), status
 
 
 def shortlist_order(entries: Sequence[ShortlistEntry]) -> list[ShortlistEntry]:

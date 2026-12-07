@@ -1,10 +1,11 @@
-"""Idempotent synthetic patient upserts and directory reads (US-2.1), and the registry read
-for cohort screening (US-3.3)."""
+"""Idempotent synthetic patient upserts and directory reads (US-2.1), and the screening reads
+for cohort screening (US-3.3) and patient search (US-3.4)."""
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import Integer, func, select, text
+from sqlalchemy import Integer, Row, Select, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -106,21 +107,35 @@ class SyntheticPatientRepository:
         of the chart record that reaches the AI provider.
         """
         rows = await self._session.execute(
-            select(
-                SyntheticPatient.id,
-                *(getattr(SyntheticPatient, field) for field in _CHART_FIELDS),
-                *(getattr(SyntheticPatient, field) for field in _LOCATION_FIELDS),
-            ).order_by(SyntheticPatient.patient_id)
+            _screening_columns().order_by(SyntheticPatient.patient_id)
         )
-        return [
-            ScreeningPatientRecord(
-                synthetic_patient_id=row.id,
-                chart=PatientClinicalContext.model_validate(
-                    {field: getattr(row, field) for field in _CHART_FIELDS}
-                ),
-                location=PatientLocation.model_validate(
-                    {field: getattr(row, field) for field in _LOCATION_FIELDS}
-                ),
+        return [_screening_record(row) for row in rows]
+
+    async def get_screening_record(self, patient_id: str) -> ScreeningPatientRecord | None:
+        """One patient's chart and location, as separate records (see `list_for_screening`)."""
+        row = (
+            await self._session.execute(
+                _screening_columns().where(SyntheticPatient.patient_id == patient_id)
             )
-            for row in rows
-        ]
+        ).one_or_none()
+        return _screening_record(row) if row is not None else None
+
+
+def _screening_columns() -> Select[*tuple[Any, ...]]:
+    return select(
+        SyntheticPatient.id,
+        *(getattr(SyntheticPatient, field) for field in _CHART_FIELDS),
+        *(getattr(SyntheticPatient, field) for field in _LOCATION_FIELDS),
+    )
+
+
+def _screening_record(row: Row[*tuple[Any, ...]]) -> ScreeningPatientRecord:
+    return ScreeningPatientRecord(
+        synthetic_patient_id=row.id,
+        chart=PatientClinicalContext.model_validate(
+            {field: getattr(row, field) for field in _CHART_FIELDS}
+        ),
+        location=PatientLocation.model_validate(
+            {field: getattr(row, field) for field in _LOCATION_FIELDS}
+        ),
+    )
