@@ -6,6 +6,11 @@ headers, each followed by `*`, `-` or `1.` bullets. Sub-points are indented unde
 least-indented bullets, and everything else is folded into the bullet above it. The LLM must then
 answer every resulting ID, which makes a skipped criterion detectable in code.
 
+A bullet that only says the section is empty ("None", "N/A", "Not applicable") is not a criterion:
+numbering it would ask the model to judge "None", which it can only answer as unknown. The section
+then has no criteria, and the clause-coverage cap (US-2.3) keeps the verdict at most Potentially
+Eligible with a flag saying so, rather than with no reason at all.
+
 `split_eligibility_criteria` is pure: no I/O, no state. It returns an empty list whenever the text
 cannot be split reliably (no section headers, or a section without bullets); callers then fall
 back to free text and flag that completeness could not be checked.
@@ -22,6 +27,10 @@ _SECTION_HEADER = re.compile(
 # "* ", "- ", "• ", "1. ", "1) ", and CT.gov's markdown-escaped "1\) ".
 _BULLET = re.compile(r"^(?:[*\-•]|\d+\s*[.)]|\d+\\\))\s+")
 _MARKDOWN_ESCAPE = re.compile(r"\\([^\w\s])")
+# The whole bullet, nothing more: "None of the following: ..." is a real criterion and is kept.
+_EMPTY_SECTION_PLACEHOLDER = re.compile(
+    r"^(?:none|nil|n/?a|not applicable)\s*[.;]?$", re.IGNORECASE
+)
 _ID_PREFIX = {ClauseType.INCLUSION: "I", ClauseType.EXCLUSION: "E"}
 
 
@@ -66,7 +75,8 @@ def _top_level_bullets(lines: list[str]) -> list[str] | None:
             # Sub-points, continuation lines and notes stay with the bullet they follow.
             bullets[-1].append(_strip_bullet_markers(text))
         # Lead-in text before a section's first bullet is context, not a criterion.
-    return [" ".join(part for part in parts if part) for parts in bullets]
+    texts = [" ".join(part for part in parts if part) for parts in bullets]
+    return [text for text in texts if not _EMPTY_SECTION_PLACEHOLDER.match(text)]
 
 
 def split_eligibility_criteria(raw: str | None) -> list[CriterionItem]:

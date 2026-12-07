@@ -88,6 +88,29 @@ def test_preamble_and_section_lead_in_text_are_not_criteria() -> None:
     assert _ids_and_texts(raw) == [("I1", "Be 18 or older")]
 
 
+@pytest.mark.parametrize("placeholder", ["None", "none.", "N/A", "NA", "Not applicable", "Nil"])
+def test_a_placeholder_bullet_is_not_a_criterion(placeholder: str) -> None:
+    raw = (
+        "Inclusion Criteria:\n\n* Stage I-IV HER2-positive breast cancer\n\n"
+        f"Exclusion Criteria:\n\n* {placeholder}"
+    )
+
+    # The section is empty, not unsplittable: the inclusion criteria are still numbered.
+    assert _ids_and_texts(raw) == [("I1", "Stage I-IV HER2-positive breast cancer")]
+
+
+def test_a_criterion_that_starts_with_none_is_kept() -> None:
+    raw = (
+        "Inclusion Criteria:\n\n* Adults\n\n"
+        "Exclusion Criteria:\n\n* None of the following: active CNS metastases\n* N/A"
+    )
+
+    assert _ids_and_texts(raw) == [
+        ("I1", "Adults"),
+        ("E1", "None of the following: active CNS metastases"),
+    ]
+
+
 @pytest.mark.parametrize(
     "raw",
     [

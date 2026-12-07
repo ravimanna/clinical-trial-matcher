@@ -552,6 +552,30 @@ async def test_skipped_criteria_are_asked_again_and_merged() -> None:
     assert "Follow-up on criteria skipped in the first pass (E1, I3)" in result.summary_rationale
 
 
+async def test_a_none_exclusion_section_is_never_sent_and_caps_with_a_reason() -> None:
+    # As NCT06603597 publishes it: the exclusion section is a single "* None" bullet.
+    raw = CRITERIA.replace("* Active CNS metastases", "* None")
+    trial = TRIAL.model_copy(
+        update={"eligibility_criteria_raw": raw, "criteria": split_eligibility_criteria(raw)}
+    )
+    transport = ScriptedTransport(
+        chat_completion_response(
+            assessment_payload(
+                EligibilityStatus.ELIGIBLE,
+                [clause_payload(ClauseStatus.SATISFIED), ECOG_CLAUSE, LVEF_SATISFIED],
+            )
+        )
+    )
+
+    result = await fake_reasoner(transport).assess(trial, PT_001)
+
+    (request,) = transport.requests  # nothing skipped, so no follow-up
+    assert _criteria_ids_sent(request) == ["I1", "I2", "I3"]
+    # Still never Eligible (US-2.3 coverage cap), but now the result says why.
+    assert result.overall_status is EligibilityStatus.POTENTIALLY_ELIGIBLE
+    assert result.missing_information_flags == [CLAUSE_COVERAGE_FLAGS[ClauseType.EXCLUSION]]
+
+
 async def test_a_violation_found_by_the_follow_up_decides_the_verdict() -> None:
     # The live failure: the decisive requirement was skipped, so the first pass looked clean.
     violated = clause_payload(
