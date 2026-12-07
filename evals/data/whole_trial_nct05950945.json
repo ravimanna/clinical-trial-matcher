@@ -190,14 +190,14 @@
   "cases": [
     {
       "case_id": "trastuzumab-is-not-an-adc-001",
-      "source": "NCT05950945 screening: gpt-4o-mini and gpt-4o both answered E1 YES from 'medications: trastuzumab'; gpt-4o 4 of 4 before the fix, about 1 in 3 after",
+      "source": "NCT05950945 screening: gpt-4o-mini and gpt-4o both answered E1 YES from 'medications: trastuzumab'; gpt-4o fixed by a worked prompt example, 0 of 12 after (E-11)",
       "patient_id": "SYNTH-PT-001",
       "criterion_contains": "antibody drug conjugate",
       "allowed": [
         "NO",
         "UNKNOWN"
       ],
-      "known_failure": true
+      "known_failure": false
     },
     {
       "case_id": "trastuzumab-is-not-an-adc-002",

@@ -346,29 +346,38 @@ async def test_unevidenced_violation_from_the_model_is_corrected_end_to_end() ->
     assert result.clause_evaluations[0].status is ClauseStatus.UNKNOWN_NEEDS_LABS
 
 
+# Wording is checked on whitespace-normalized text, so re-wrapping the prompt never fails a test.
+_PROMPT_TEXT = " ".join(_SYSTEM_PROMPT.split())
+
+
 def test_system_prompt_states_the_evidence_rule_with_the_exact_marker() -> None:
-    assert f'write exactly "{NOT_DOCUMENTED_EVIDENCE}"' in _SYSTEM_PROMPT
-    assert "YES and NO require cited chart evidence" in _SYSTEM_PROMPT
+    assert f'write exactly "{NOT_DOCUMENTED_EVIDENCE}"' in _PROMPT_TEXT
+    assert "YES and NO require cited chart evidence" in _PROMPT_TEXT
 
 
 def test_system_prompt_separates_an_incompatible_record_from_a_missing_one() -> None:
     # An incompatible recorded fact is a NO; an absent test stays UNKNOWN (missing data never
     # decides anything). Both halves must be stated, or the first invites confident negatives.
-    assert "something incompatible with the criterion" in _SYSTEM_PROMPT
-    assert "never recorded is still UNKNOWN, never\n   NO" in _SYSTEM_PROMPT
+    assert "records something incompatible with the criterion" in _PROMPT_TEXT
+    assert "never recorded is still UNKNOWN, never NO" in _PROMPT_TEXT
 
 
 def test_system_prompt_counts_a_negative_result_as_a_known_status() -> None:
     # "Known EGFR status" asks whether the test was done. Read as "has a known mutation", a
     # recorded negative becomes a false Ineligible (gpt-4o-mini) or a needless UNKNOWN (gpt-4o).
-    assert "any recorded result meets it, negative included" in _SYSTEM_PROMPT
+    assert "any recorded result meets it, negative included" in _PROMPT_TEXT
 
 
 def test_system_prompt_keeps_the_trial_out_of_the_patients_evidence() -> None:
     # Live: in a "Trastuzumab Deruxtecan" trial, a chart listing plain trastuzumab was read as
     # prior antibody-drug-conjugate treatment; with a neutral title it was not.
-    assert "Only the patient's chart is evidence about the patient" in _SYSTEM_PROMPT
-    assert "not as a related drug" in _SYSTEM_PROMPT
+    assert "Only the patient's chart is evidence about the patient" in _PROMPT_TEXT
+    assert "not as a related drug" in _PROMPT_TEXT
+    # The worked example, not the general rule, fixed the whole-trial case (E-11).
+    assert (
+        'for the exclusion "Prior treatment with an antibody-drug conjugate" and a chart reading '
+        '"medications: trastuzumab", the answer is NO' in _PROMPT_TEXT
+    )
 
 
 # --- Reasoner failure taxonomy ----------------------------------------------------------------

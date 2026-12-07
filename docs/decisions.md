@@ -167,6 +167,7 @@ Nothing refreshes trials, sites or embeddings automatically. A trial that stops 
 | Content-addressed criteria table instead of a copy per match | A trial holds thousands of matches, or screening moves to a background job (re-deferred 2026-12-07: at most 50 copies per run) | US-2.4, US-3.3 |
 | Vector index and SQL-side paging | The catalog outgrows in-Python ranking | US-3.1 |
 | Stored patient vectors, refreshed when the chart changes (own table, not audited, as D-6 allows) | The registry reaches a few thousand screening candidates, or US-3.4 shows per-search patient embedding is a bottleneck | US-3.3 |
+| A digest of the prompt on each match, required for batch reuse (today only `REASONING_CONTRACT_VERSION` invalidates stored AI verdicts, so a prompt change alone does not) | A prompt change that alters answers, or prompts changing more than occasionally | US-2.3, US-3.3 |
 | Geocoding patients who have a zip code but no coordinates | Never by an outside service: it would send patient location | US-3.2 |
 | `INSERT … ON CONFLICT` for concurrent facility upserts | Ingestion runs concurrently (O-1) | US-1.3 |
 | Readiness probe (database connectivity and migration head) | Deployment (US-5.3b) | US-0.2a |

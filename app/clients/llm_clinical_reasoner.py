@@ -78,7 +78,10 @@ Instructions:
    Answer about the text as written, the same way for inclusion and exclusion criteria. Do NOT
    decide whether the answer helps or hurts eligibility: that is applied afterwards from
    clause_type. Example: for the exclusion "EGFR activating mutations" and a chart reading
-   "biomarkers: EGFR NEGATIVE", the answer is NO.
+   "biomarkers: EGFR NEGATIVE", the answer is NO. Example: for the exclusion "Prior treatment
+   with an antibody-drug conjugate" and a chart reading "medications: trastuzumab", the answer
+   is NO: trastuzumab is an unconjugated antibody, not the conjugates trastuzumab deruxtecan
+   or trastuzumab emtansine.
    Contrast: a criterion that asks for a KNOWN or DOCUMENTED status or result asks only that
    the test was done, and any recorded result meets it, negative included. For "Must have a
    known EGFR mutation status" and the same chart, "EGFR NEGATIVE", the answer is YES.

@@ -358,6 +358,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * The prompt separates an incompatible record from a missing one ([E-5](model-evaluations.md#e-5-an-incompatible-record-vs-a-missing-one-colon-primary)) and counts a negative result as a known status ([E-7](model-evaluations.md#e-7-a-known-status-is-met-by-a-negative-result)).
     * The default model is now `gpt-4o` (D-15, [E-8](model-evaluations.md#e-8-whole-trial-gpt-4o-mini-vs-gpt-4o-nct06568939), [E-9](model-evaluations.md#e-9-re-checks-after-switching-to-gpt-4o)).
     * The trial's title is no longer sent to the model, a partial fix for trastuzumab read as an ADC ([E-10](model-evaluations.md#e-10-trastuzumab-read-as-an-adc-nct05950945-whole-trial-case)).
+    * A worked prompt example completes that fix; a restructure of the whole prompt shifted other answers and was reverted, so the prompt is edited only with the known-hard set run before and after ([E-11](model-evaluations.md#e-11-a-worked-example-fixes-trastuzumab-a-prompt-restructure-shifts-answers)).
     * **Open:** the model's own overall verdict is only ever lowered, so an Ineligible claim with no violated clause stands. Not yet observed live.
 
 * **US-2.4: Evaluate and Record a Patient–Trial Eligibility Assessment**

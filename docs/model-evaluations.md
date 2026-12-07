@@ -89,3 +89,20 @@ Fix, partial (2026-12-07): the trial's title is no longer sent to the model, and
 Two further failing runs did not record which patient failed and are left out of the counts. SYNTH-PT-002 is now a regression case; SYNTH-PT-001 stays a known failure. Leaving out the title made no measurable difference beyond the prompt rule, so the remaining error has another cause, still unknown (the criteria never name the study drug). It decides no verdict on this trial, where I3 already excludes HER2-positive disease. Further prompt tuning was stopped; a deterministic check or a stronger reasoning model would be the next options. *Verified by* `test_trial_title_is_never_sent_to_the_model` (seen to fail with the title sent), `test_system_prompt_keeps_the_trial_out_of_the_patients_evidence`.
 
 * Correct when asked alone, wrong only among a full trial's criteria: trastuzumab taken for an antibody–drug conjugate, and life expectancy judged from a haemoglobin value. One-criterion cases therefore under-report errors; the US-5.3a evals must also run whole trials. A stronger model remains the open option for the cases still failing.
+
+## E-11. A worked example fixes trastuzumab; a prompt restructure shifts answers
+*2026-12-07 · US-2.3 · prompt example; restructure reverted*
+
+The rule stated in E-10 ("judge a recorded medication as the drug it names") left SYNTH-PT-001 wrong about half the time. Adding it as a worked example beside the EGFR exclusion example (for "Prior treatment with an antibody-drug conjugate" and "medications: trastuzumab", the answer is `NO`) fixed it. Live on `gpt-4o`, same prompt otherwise:
+
+| Check | Before | With the example |
+|---|---|---|
+| NCT05950945 E1 wrong, SYNTH-PT-001 | 3 of 6 | 0 of 12 |
+| NCT05950945 E1 wrong, SYNTH-PT-002 | 0 of 6 | 0 of 12 |
+| Single-criterion known-hard set | all pass, 3 runs | all pass, 3 runs |
+| "No more than 1 line" alone | `UNKNOWN` 8 of 8 | `UNKNOWN` 10 of 10 |
+
+SYNTH-PT-001 is now a regression case. `REASONING_CONTRACT_VERSION` was not bumped: the only answer changed is this criterion, which decides no stored verdict (I3 excludes both patients).
+
+Before this, a restructure of the whole prompt was tried and reverted. It kept every rule and example, reordered into sections, and fixed SYNTH-PT-001 too (0 of 12), but made "no more than 1 line of prior chemotherapy" a false `NO` in 1 of 8 runs where the committed prompt answers `UNKNOWN` 8 of 8; restoring "never guess" as its own step made it 4 of 10. Layout alone changes answers, so the prompt is edited only with the known-hard set run before and after. *Verified by* `test_system_prompt_keeps_the_trial_out_of_the_patients_evidence`; live, opt-in: `test_whole_trial_known_hard_case`.
+
