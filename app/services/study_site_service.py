@@ -1,17 +1,27 @@
 """A trial's sites ordered by distance from one patient (US-3.2). Read-only: nothing is stored.
 
 The patient's location is used only to compute distances: it is never logged, never returned,
-and never sent to an AI provider.
+and never sent to an AI provider. Zip-code centres are read from our own table, so no location
+leaves the system.
 """
 
 import logging
 import time
 
 from app.core.exceptions import ResourceNotFoundError
-from app.domain.site_distance import geo_point, select_nearby_sites
+from app.domain.site_distance import (
+    resolve_patient_location,
+    select_nearby_sites,
+    zip_codes_to_look_up,
+)
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
-from app.schemas.study_site import SITE_RADIUS_DEFAULT_MILES, PaginatedStudySitesResponse
+from app.repositories.zip_centroid_repository import ZipCentroidRepository
+from app.schemas.study_site import (
+    SITE_RADIUS_DEFAULT_MILES,
+    LocationPrecision,
+    PaginatedStudySitesResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +31,11 @@ class StudySiteService:
         self,
         study_repository: StudyRepository,
         synthetic_patient_repository: SyntheticPatientRepository,
+        zip_centroid_repository: ZipCentroidRepository,
     ) -> None:
         self._studies = study_repository
         self._patients = synthetic_patient_repository
+        self._zip_centroids = zip_centroid_repository
 
     async def list_study_sites(
         self,
@@ -43,11 +55,18 @@ class StudySiteService:
         if sites is None:
             raise ResourceNotFoundError(f"Study {nct_id} not found.")
 
+        zip_centres = await self._zip_centroids.find_by_zip_codes(
+            zip_codes_to_look_up(sites, patient.zip_code)
+        )
+        patient_location, patient_precision = resolve_patient_location(
+            patient.latitude, patient.longitude, patient.zip_code, zip_centres
+        )
         nearby = select_nearby_sites(
             sites,
-            geo_point(patient.latitude, patient.longitude),
+            patient_location,
             radius_miles=radius_miles,
             recruiting_only=recruiting_only,
+            zip_centres=zip_centres,
         )
 
         logger.info(
@@ -60,6 +79,10 @@ class StudySiteService:
                 "study_sites_beyond_radius": nearby.beyond_radius_count,
                 "study_sites_not_recruiting": nearby.not_recruiting_count,
                 "study_sites_patient_location_known": nearby.patient_location_known,
+                "study_sites_patient_location_precision": patient_precision,
+                "study_sites_zip_centre_count": sum(
+                    site.location_precision is LocationPrecision.ZIP_CENTRE for site in nearby.sites
+                ),
                 "study_sites_latency_ms": round((time.perf_counter() - started) * 1000, 1),
             },
         )
@@ -70,6 +93,7 @@ class StudySiteService:
             offset=offset,
             radius_miles=radius_miles,
             patient_location_known=nearby.patient_location_known,
+            patient_location_precision=patient_precision,
             beyond_radius_count=nearby.beyond_radius_count,
             not_recruiting_count=nearby.not_recruiting_count,
         )

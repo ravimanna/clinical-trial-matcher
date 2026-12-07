@@ -12,7 +12,15 @@ from app.core.error_handlers import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.core.upstream_clients import open_upstream_clients
-from app.routers import audit_logs, eligibility, facilities, health, patients, studies
+from app.routers import (
+    audit_logs,
+    eligibility,
+    facilities,
+    health,
+    patients,
+    reference_data,
+    studies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +64,7 @@ def create_app() -> FastAPI:
         patients.router,
         eligibility.router,
         audit_logs.router,
+        reference_data.router,
     ):
         app.include_router(versioned, prefix=API_V1_PREFIX)
 

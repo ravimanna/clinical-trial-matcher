@@ -11,7 +11,8 @@ single AsyncSession and therefore a single atomic transaction.
 
 The external HTTP connection pool (`httpx.AsyncClient`) and the `AsyncOpenAI` client are owned by
 `app.main.lifespan` and read from `app.state`; tests replace `_get_clinical_trials_client`,
-`_get_llm_clinical_reasoner` and `_get_embedding_client` via `app.dependency_overrides`.
+`_get_llm_clinical_reasoner`, `_get_embedding_client` and `_get_census_gazetteer_client` via
+`app.dependency_overrides`.
 """
 
 from collections.abc import Callable
@@ -22,6 +23,7 @@ from fastapi import Depends, Header, Request
 from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.census_gazetteer_client import CensusGazetteerClient
 from app.clients.clinical_trials import ClinicalTrialsClient
 from app.clients.embedding_client import EmbeddingClient
 from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
@@ -33,11 +35,13 @@ from app.repositories.study_criteria_embedding_repository import StudyCriteriaEm
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
 from app.repositories.trial_match_repository import TrialMatchRepository
+from app.repositories.zip_centroid_repository import ZipCentroidRepository
 from app.schemas.actor_context import ActorContext
 from app.services.audit_log_service import AuditLogService
 from app.services.candidate_trial_service import CandidateTrialService
 from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
+from app.services.reference_data_service import ReferenceDataService
 from app.services.study_service import StudyService
 from app.services.study_site_service import StudySiteService
 from app.services.synthetic_patient_service import SyntheticPatientService
@@ -62,6 +66,12 @@ def _get_clinical_trials_client(
     http_client: Annotated[httpx.AsyncClient, Depends(_get_http_client)],
 ) -> ClinicalTrialsClient:
     return ClinicalTrialsClient(http_client)
+
+
+def _get_census_gazetteer_client(
+    http_client: Annotated[httpx.AsyncClient, Depends(_get_http_client)],
+) -> CensusGazetteerClient:
+    return CensusGazetteerClient(http_client)
 
 
 def _get_openai_client(request: Request) -> AsyncOpenAI | None:
@@ -105,6 +115,10 @@ def _get_synthetic_patient_repository(session: DbSessionDep) -> SyntheticPatient
 
 def _get_trial_match_repository(session: DbSessionDep) -> TrialMatchRepository:
     return TrialMatchRepository(session)
+
+
+def _get_zip_centroid_repository(session: DbSessionDep) -> ZipCentroidRepository:
+    return ZipCentroidRepository(session)
 
 
 # --- Public service factories & aliases (the only DI surface for transport layers) -----------
@@ -184,8 +198,22 @@ def get_study_site_service(
     synthetic_patient_repository: Annotated[
         SyntheticPatientRepository, Depends(_get_synthetic_patient_repository)
     ],
+    zip_centroid_repository: Annotated[
+        ZipCentroidRepository, Depends(_get_zip_centroid_repository)
+    ],
 ) -> StudySiteService:
-    return StudySiteService(study_repository, synthetic_patient_repository)
+    return StudySiteService(study_repository, synthetic_patient_repository, zip_centroid_repository)
+
+
+def get_reference_data_service(
+    census_gazetteer_client: Annotated[
+        CensusGazetteerClient, Depends(_get_census_gazetteer_client)
+    ],
+    zip_centroid_repository: Annotated[
+        ZipCentroidRepository, Depends(_get_zip_centroid_repository)
+    ],
+) -> ReferenceDataService:
+    return ReferenceDataService(census_gazetteer_client, zip_centroid_repository)
 
 
 StudyServiceDep = Annotated[StudyService, Depends(get_study_service)]
@@ -197,6 +225,7 @@ SyntheticPatientServiceDep = Annotated[
 EligibilityServiceDep = Annotated[EligibilityService, Depends(get_eligibility_service)]
 CandidateTrialServiceDep = Annotated[CandidateTrialService, Depends(get_candidate_trial_service)]
 StudySiteServiceDep = Annotated[StudySiteService, Depends(get_study_site_service)]
+ReferenceDataServiceDep = Annotated[ReferenceDataService, Depends(get_reference_data_service)]
 
 
 # --- Request actor (who is writing, for the audit ledger) -------------------------------------

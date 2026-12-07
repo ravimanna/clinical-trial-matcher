@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     HTTP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
     CTGOV_BASE_URL: str = "https://clinicaltrials.gov/api/v2"
+    CENSUS_GAZETTEER_BASE_URL: str = "https://www2.census.gov/geo/docs/maps-data/data/gazetteer"
     # Empty by default so tests and non-LLM endpoints run without credentials.
     OPENAI_API_KEY: SecretStr = SecretStr("")
     OPENAI_ELIGIBILITY_MODEL: str = "gpt-4o-mini"

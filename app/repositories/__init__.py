@@ -6,6 +6,7 @@ from app.repositories.study_criteria_embedding_repository import StudyCriteriaEm
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
 from app.repositories.trial_match_repository import TrialMatchRepository
+from app.repositories.zip_centroid_repository import ZipCentroidRepository
 
 __all__ = [
     "AuditLogRepository",
@@ -14,5 +15,6 @@ __all__ = [
     "StudyRepository",
     "SyntheticPatientRepository",
     "TrialMatchRepository",
+    "ZipCentroidRepository",
     "verify_entry",
 ]

@@ -5,8 +5,22 @@ from typing import Any
 
 import pytest
 
-from app.domain.site_distance import geo_point, haversine_miles, select_nearby_sites
-from app.schemas.study_site import DistanceStatus, GeoPoint, StudySiteRecord
+from app.domain.site_distance import (
+    MAX_ZIP_CENTRE_OFFSET_MILES,
+    geo_point,
+    haversine_miles,
+    normalize_zip,
+    resolve_patient_location,
+    select_nearby_sites,
+    zip_codes_to_look_up,
+)
+from app.schemas.study_site import (
+    DistanceStatus,
+    GeoPoint,
+    LocationPrecision,
+    PatientLocationPrecision,
+    StudySiteRecord,
+)
 
 BOSTON = GeoPoint(latitude=42.3601, longitude=-71.0589)
 NEW_YORK = GeoPoint(latitude=40.7128, longitude=-74.0060)
@@ -165,3 +179,132 @@ def test_recruiting_only_counts_the_sites_it_leaves_out() -> None:
 
     assert (_names(filtered.sites), filtered.not_recruiting_count) == (["Recruiting"], 2)
     assert len(unfiltered.sites) == 3 and unfiltered.not_recruiting_count == 0
+
+
+# --- Zip-code centres --------------------------------------------------------------------------
+
+# The registry places every Boston site at the city's centre; the Census centre of 02215 (Fenway,
+# where Dana-Farber is) is ~2 mi away. SYNTH-PT-001 lives a mile from Fenway.
+BOSTON_CITY_POINT = (42.35843, -71.05977)
+FENWAY_CENTRE = GeoPoint(latitude=42.347635, longitude=-71.103082)
+PHILADELPHIA_CENTRE = GeoPoint(latitude=39.958518, longitude=-75.199115)
+ZIP_CENTRES = {"02215": FENWAY_CENTRE, "19104": PHILADELPHIA_CENTRE}
+PATIENT_NEAR_FENWAY = GeoPoint(latitude=42.3376, longitude=-71.1046)
+
+
+def _boston_site(zip_code: str | None, country: str | None = "United States") -> StudySiteRecord:
+    return _site("Boston Site", BOSTON_CITY_POINT, zip_code=zip_code, country=country)
+
+
+def _nearby(site: StudySiteRecord, radius_miles: float = 100) -> Any:
+    [read] = select_nearby_sites(
+        [site],
+        PATIENT_NEAR_FENWAY,
+        radius_miles=radius_miles,
+        recruiting_only=True,
+        zip_centres=ZIP_CENTRES,
+    ).sites
+    return read
+
+
+def test_us_site_is_measured_from_its_zip_centre() -> None:
+    with_zip = _nearby(_boston_site("02215"))
+    city_only = select_nearby_sites(
+        [_boston_site("02215")], PATIENT_NEAR_FENWAY, radius_miles=100, recruiting_only=True
+    ).sites[0]
+
+    assert (with_zip.location_precision, city_only.location_precision) == (
+        LocationPrecision.ZIP_CENTRE,
+        LocationPrecision.CITY_CENTRE,
+    )
+    assert with_zip.distance_miles is not None and city_only.distance_miles is not None
+    assert with_zip.distance_miles < 1 < city_only.distance_miles
+
+
+def test_zip_centre_far_from_the_city_point_is_ignored() -> None:
+    # A Boston site recorded with a Philadelphia zip code: a typo, ~270 mi from the city point.
+    assert (
+        haversine_miles(
+            GeoPoint(latitude=BOSTON_CITY_POINT[0], longitude=BOSTON_CITY_POINT[1]),
+            PHILADELPHIA_CENTRE,
+        )
+        > MAX_ZIP_CENTRE_OFFSET_MILES
+    )
+
+    site = _nearby(_boston_site("19104"), radius_miles=10)
+
+    # Kept at the city point and listed, never moved to Philadelphia and dropped by the radius.
+    assert (site.distance_status, site.location_precision) == (
+        DistanceStatus.MEASURED,
+        LocationPrecision.CITY_CENTRE,
+    )
+
+
+@pytest.mark.parametrize(
+    "site",
+    [
+        _site("Toronto Site", BOSTON_CITY_POINT, zip_code="02215", country="Canada"),
+        _site("Unlisted Zip Site", BOSTON_CITY_POINT, zip_code="02199", country="United States"),
+        _site("No Zip Site", BOSTON_CITY_POINT, zip_code=None, country="United States"),
+    ],
+    ids=["non-us", "zip-not-in-table", "no-zip"],
+)
+def test_non_us_or_unknown_zip_site_keeps_the_registry_point(site: StudySiteRecord) -> None:
+    assert _nearby(site).location_precision is LocationPrecision.CITY_CENTRE
+
+
+def test_site_without_a_registry_point_is_not_placed_by_zip_alone() -> None:
+    # Nothing to check the zip code against, so it stays "unknown": listed, never dropped.
+    site = _nearby(_site("Unmapped Site", None, zip_code="02215", country="United States"))
+
+    assert (site.distance_status, site.location_precision) == (
+        DistanceStatus.SITE_LOCATION_UNKNOWN,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("02215", "02215"),
+        (" 02215-5450 ", "02215"),
+        ("2215", None),
+        ("02215-54", None),
+        ("SW1A 1AA", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_zip_plus_four_is_matched_on_its_first_five_digits(
+    raw: str | None, expected: str | None
+) -> None:
+    assert normalize_zip(raw) == expected
+    if expected is not None:
+        assert _nearby(_boston_site(raw)).location_precision is LocationPrecision.ZIP_CENTRE
+
+
+def test_patient_with_only_a_zip_code_is_measured_from_its_centre() -> None:
+    assert resolve_patient_location(None, None, "02215", ZIP_CENTRES) == (
+        FENWAY_CENTRE,
+        PatientLocationPrecision.ZIP_CENTRE,
+    )
+    assert resolve_patient_location(None, None, "99999", ZIP_CENTRES) == (None, None)
+    assert resolve_patient_location(None, None, None, ZIP_CENTRES) == (None, None)
+
+
+def test_recorded_patient_coordinates_win_over_the_zip_centre() -> None:
+    point, precision = resolve_patient_location(42.3376, -71.1046, "19104", ZIP_CENTRES)
+
+    assert (point, precision) == (PATIENT_NEAR_FENWAY, PatientLocationPrecision.RECORDED)
+
+
+def test_zip_codes_to_look_up_cover_us_sites_and_the_patient() -> None:
+    sites = [
+        _boston_site("02215-5450"),
+        _boston_site("02138"),
+        _boston_site("02215", country="Canada"),
+        _boston_site(None),
+    ]
+
+    assert zip_codes_to_look_up(sites, "19104") == {"02215", "02138", "19104"}
+    assert zip_codes_to_look_up([], None) == set()

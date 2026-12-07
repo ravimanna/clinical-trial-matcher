@@ -49,6 +49,18 @@ class DistanceStatus(StrEnum):
     PATIENT_LOCATION_UNKNOWN = "PATIENT_LOCATION_UNKNOWN"
 
 
+class LocationPrecision(StrEnum):
+    """Where a site's point comes from. The registry publishes no street address."""
+
+    ZIP_CENTRE = "ZIP_CENTRE"  # Census centre of the site's US zip code: ~1-2 mi in cities
+    CITY_CENTRE = "CITY_CENTRE"  # the registry's point, its city's centre: a few miles off
+
+
+class PatientLocationPrecision(StrEnum):
+    RECORDED = "RECORDED"  # the coordinates on the patient's record
+    ZIP_CENTRE = "ZIP_CENTRE"  # Census centre of the patient's zip code
+
+
 class StudySiteRead(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -73,6 +85,13 @@ class StudySiteRead(BaseModel):
         )
     )
     distance_status: DistanceStatus
+    location_precision: LocationPrecision | None = Field(
+        description=(
+            "Where the site's point comes from: its zip code's centre, or its city's centre when "
+            "the zip code is unknown or disagrees with the city. Null when the site's location "
+            "is unknown."
+        )
+    )
 
 
 class NearbySites(BaseModel):
@@ -102,6 +121,12 @@ class PaginatedStudySitesResponse(Page[StudySiteRead]):
         description=(
             "False when the patient has no usable recorded location: every site is then listed "
             "in name order, flagged PATIENT_LOCATION_UNKNOWN, and the radius is not applied."
+        )
+    )
+    patient_location_precision: PatientLocationPrecision | None = Field(
+        description=(
+            "Where the patient's point comes from: the recorded coordinates, else the centre of "
+            "the patient's zip code. Null when neither is recorded."
         )
     )
     beyond_radius_count: int = Field(description="Sites with a known distance beyond the radius.")

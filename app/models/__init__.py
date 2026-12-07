@@ -13,6 +13,7 @@ from app.models.study_criteria_embedding import StudyCriteriaEmbedding
 from app.models.study_facility import StudyFacility
 from app.models.synthetic_patient import SyntheticPatient
 from app.models.trial_match import TrialMatch
+from app.models.zip_centroid import ZipCentroid
 
 __all__ = [
     "AuditLog",
@@ -22,4 +23,5 @@ __all__ = [
     "StudyFacility",
     "SyntheticPatient",
     "TrialMatch",
+    "ZipCentroid",
 ]

@@ -147,6 +147,13 @@ curl -X POST localhost:8000/api/v1/patients/generate \
 
 The `scenario` value can be `nsclc`, `breast`, `prostate`, `colorectal`, `ovarian`, `aml` or `mixed`.
 
+Load US zip-code centres from the Census, so site distances are measured from zip codes rather than city centres. Run it once after migrating, then about once a year after Census publishes a new file. It is safe to repeat:
+
+```bash
+curl -X POST localhost:8000/api/v1/reference-data/zip-centroids/refresh \
+  -H 'Content-Type: application/json' -d '{}'
+```
+
 ---
 
 ## API reference
@@ -162,6 +169,8 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | `GET` | `/api/v1/studies` | Paginated study catalog |
 | `GET` | `/api/v1/studies/{nct_id}` | Study detail with its canonical facilities |
 | `GET` | `/api/v1/facilities` | Paginated facility directory, with optional `state` and `city` filters |
+| `GET` | `/api/v1/studies/{nct_id}/sites` | A trial's sites nearest first from `patient_id`, within `radius_miles`, by straight-line distance |
+| `POST` | `/api/v1/reference-data/zip-centroids/refresh` | Load the latest Census zip-code centres used for site distances |
 | `POST` | `/api/v1/patients/seed` | Idempotent upsert of 1–100 synthetic patients |
 | `POST` | `/api/v1/patients/generate` | Build and seed patients from a scenario template |
 | `GET` | `/api/v1/patients` | Paginated synthetic patient directory |

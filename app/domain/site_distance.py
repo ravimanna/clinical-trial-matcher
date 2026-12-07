@@ -3,15 +3,23 @@
 A missing or unusable location never removes a site: an unmeasurable site is listed after the
 measured ones, and a patient without a location sees every site. Only a *measured* distance
 beyond the radius, or a *recorded* non-recruiting status, leaves a site out, and both are counted.
+
+The registry places each site at its city's centre. A US site's zip-code centre (Census ZCTA, from
+our own table) is more precise and is preferred, but only when it agrees with the registry's
+point: a mistyped zip code must never move a site out of the radius.
 """
 
 import math
+import re
+from collections.abc import Iterable, Mapping
 
 from app.domain.eligibility_prefilter import RECRUITING_STATUS
 from app.schemas.study_site import (
     DistanceStatus,
     GeoPoint,
+    LocationPrecision,
     NearbySites,
+    PatientLocationPrecision,
     StudySiteRead,
     StudySiteRecord,
 )
@@ -19,6 +27,11 @@ from app.schemas.study_site import (
 # Mean Earth radius (IUGG). Haversine over a sphere is within ~0.5% of geodesic distance, well
 # inside the uncertainty of "can this patient reach this site".
 EARTH_RADIUS_MILES = 3958.8
+# A zip centre this far from the registry's city point means the zip code is wrong (or names a
+# different place), so the city point is kept. Large enough for a metro area's suburbs.
+MAX_ZIP_CENTRE_OFFSET_MILES = 25.0
+US_COUNTRY = "united states"
+_ZIP_CODE = re.compile(r"^(\d{5})(?:-\d{4})?$")
 
 
 def geo_point(latitude: float | None, longitude: float | None) -> GeoPoint | None:
@@ -30,6 +43,61 @@ def geo_point(latitude: float | None, longitude: float | None) -> GeoPoint | Non
     if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         return None
     return GeoPoint(latitude=latitude, longitude=longitude)
+
+
+def normalize_zip(value: str | None) -> str | None:
+    """The 5-digit zip code (a ZIP+4 suffix is dropped), or None if it is not one."""
+    match = _ZIP_CODE.match((value or "").strip())
+    return match.group(1) if match else None
+
+
+def _is_us(country: str | None) -> bool:
+    return (country or "").strip().casefold() == US_COUNTRY
+
+
+def zip_codes_to_look_up(sites: Iterable[StudySiteRecord], patient_zip: str | None) -> set[str]:
+    """The zip codes whose centres the distance rule may use: US sites' and the patient's."""
+    candidates = [normalize_zip(site.zip_code) for site in sites if _is_us(site.country)]
+    candidates.append(normalize_zip(patient_zip))
+    return {zip_code for zip_code in candidates if zip_code is not None}
+
+
+def resolve_site_location(
+    site: StudySiteRecord, zip_centres: Mapping[str, GeoPoint]
+) -> tuple[GeoPoint | None, LocationPrecision | None]:
+    """The zip centre when it agrees with the registry's point, else the registry's point.
+
+    Without a registry point there is nothing to check a zip centre against, so the site stays
+    "location unknown" (listed, never dropped) rather than risk a mistyped zip removing it.
+    """
+    registry_point = geo_point(site.latitude, site.longitude)
+    if registry_point is None:
+        return None, None
+    zip_code = normalize_zip(site.zip_code) if _is_us(site.country) else None
+    zip_centre = zip_centres.get(zip_code) if zip_code is not None else None
+    if (
+        zip_centre is not None
+        and haversine_miles(zip_centre, registry_point) <= MAX_ZIP_CENTRE_OFFSET_MILES
+    ):
+        return zip_centre, LocationPrecision.ZIP_CENTRE
+    return registry_point, LocationPrecision.CITY_CENTRE
+
+
+def resolve_patient_location(
+    latitude: float | None,
+    longitude: float | None,
+    zip_code: str | None,
+    zip_centres: Mapping[str, GeoPoint],
+) -> tuple[GeoPoint | None, PatientLocationPrecision | None]:
+    """The recorded coordinates, else the centre of the patient's zip code, else unknown."""
+    recorded = geo_point(latitude, longitude)
+    if recorded is not None:
+        return recorded, PatientLocationPrecision.RECORDED
+    normalized = normalize_zip(zip_code)
+    zip_centre = zip_centres.get(normalized) if normalized is not None else None
+    if zip_centre is not None:
+        return zip_centre, PatientLocationPrecision.ZIP_CENTRE
+    return None, None
 
 
 def haversine_miles(origin: GeoPoint, destination: GeoPoint) -> float:
@@ -45,7 +113,10 @@ def _recruitment_status(site: StudySiteRecord) -> str | None:
 
 
 def _site_read(
-    site: StudySiteRecord, status: DistanceStatus, distance: float | None = None
+    site: StudySiteRecord,
+    status: DistanceStatus,
+    precision: LocationPrecision | None,
+    distance: float | None = None,
 ) -> StudySiteRead:
     return StudySiteRead(
         facility_id=site.facility_id,
@@ -61,6 +132,7 @@ def _site_read(
         # Rounded for display only: the radius test uses the exact distance.
         distance_miles=round(distance, 1) if distance is not None else None,
         distance_status=status,
+        location_precision=precision,
     )
 
 
@@ -74,6 +146,7 @@ def select_nearby_sites(
     *,
     radius_miles: float,
     recruiting_only: bool,
+    zip_centres: Mapping[str, GeoPoint] | None = None,
 ) -> NearbySites:
     """Measured sites within the radius nearest first, then sites of unknown distance.
 
@@ -86,11 +159,14 @@ def select_nearby_sites(
         if not recruiting_only or _recruitment_status(site) in (None, RECRUITING_STATUS)
     ]
     not_recruiting_count = len(sites) - len(eligible)
+    resolved = {site.facility_id: resolve_site_location(site, zip_centres or {}) for site in sites}
 
     if patient_location is None:
         return NearbySites(
             sites=[
-                _site_read(site, DistanceStatus.PATIENT_LOCATION_UNKNOWN)
+                _site_read(
+                    site, DistanceStatus.PATIENT_LOCATION_UNKNOWN, resolved[site.facility_id][1]
+                )
                 for site in sorted(eligible, key=_by_name)
             ],
             patient_location_known=False,
@@ -101,7 +177,7 @@ def select_nearby_sites(
     measured: list[tuple[float, StudySiteRecord]] = []
     unmeasured: list[StudySiteRecord] = []
     for site in eligible:
-        site_location = geo_point(site.latitude, site.longitude)
+        site_location, _ = resolved[site.facility_id]
         if site_location is None:
             unmeasured.append(site)
         else:
@@ -110,9 +186,12 @@ def select_nearby_sites(
     within = [(distance, site) for distance, site in measured if distance <= radius_miles]
     within.sort(key=lambda pair: (pair[0], str(pair[1].facility_id)))
     return NearbySites(
-        sites=[_site_read(site, DistanceStatus.MEASURED, distance) for distance, site in within]
+        sites=[
+            _site_read(site, DistanceStatus.MEASURED, resolved[site.facility_id][1], distance)
+            for distance, site in within
+        ]
         + [
-            _site_read(site, DistanceStatus.SITE_LOCATION_UNKNOWN)
+            _site_read(site, DistanceStatus.SITE_LOCATION_UNKNOWN, None)
             for site in sorted(unmeasured, key=_by_name)
         ],
         patient_location_known=True,
