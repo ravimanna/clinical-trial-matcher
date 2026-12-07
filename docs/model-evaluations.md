@@ -38,6 +38,7 @@ Live misreadings are kept as a known-hard set: `KNOWN_HARD_CASES` in `evals/test
 
 * Fixed: the EGFR exclusion read backwards (D-14), the colon primary (prompt rule above), and its guard, an untested EGFR.
 * Still failing: "must have a known EGFR status" answered `NO` for a chart recording EGFR NEGATIVE (4 of 4 runs); one platinum doublet read as more than one line of chemotherapy (1 of 4).
+* Correct when asked alone, wrong only among a full trial's criteria: trastuzumab taken for an antibody–drug conjugate, and life expectancy judged from a haemoglobin value. One-criterion cases therefore under-report errors; the US-5.3a evals must also run whole trials. A stronger model remains the open option for the cases still failing.
 
 ## E-7. A known status is met by a negative result
 *2026-12-07 · US-2.3 · prompt rule; led to D-15*
@@ -87,8 +88,6 @@ Fix, partial (2026-12-07): the trial's title is no longer sent to the model, and
 | SYNTH-PT-002 | 2 of 4 | 0 of 4 | 0 of 12 |
 
 Two further failing runs did not record which patient failed and are left out of the counts. SYNTH-PT-002 is now a regression case; SYNTH-PT-001 stays a known failure. Leaving out the title made no measurable difference beyond the prompt rule, so the remaining error has another cause, still unknown (the criteria never name the study drug). It decides no verdict on this trial, where I3 already excludes HER2-positive disease. Further prompt tuning was stopped; a deterministic check or a stronger reasoning model would be the next options. *Verified by* `test_trial_title_is_never_sent_to_the_model` (seen to fail with the title sent), `test_system_prompt_keeps_the_trial_out_of_the_patients_evidence`.
-
-* Correct when asked alone, wrong only among a full trial's criteria: trastuzumab taken for an antibody–drug conjugate, and life expectancy judged from a haemoglobin value. One-criterion cases therefore under-report errors; the US-5.3a evals must also run whole trials. A stronger model remains the open option for the cases still failing.
 
 ## E-11. A worked example fixes trastuzumab; a prompt restructure shifts answers
 *2026-12-07 · US-2.3 · prompt example; restructure reverted*
