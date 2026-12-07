@@ -127,14 +127,14 @@ Batch evaluations run at most 5 model calls at once. Each run is capped on the e
 
 The model answers only whether the chart shows what each criterion describes: yes, no, or cannot tell. Code turns that into satisfied or violated from the criterion's type, and the type of a numbered criterion comes from our numbering, not from the model. Each match records the reasoning contract it was judged under, and batch evaluation reuses an AI verdict only if it was judged under the current one (this amends D-13's reuse rule).
 
-**Why:** Asked for satisfied or violated, the model had to reason through a double negative on exclusions, and reversed it in live screening: two false Ineligible verdicts for patients recorded as EGFR negative. Every guardrail lowered over-confident positives; none caught a confident negative. Applying direction in code removes this class of error by construction, as D-3 does for the verdict cap.
+**Why:** Asked for satisfied or violated, the model had to reason through a double negative on exclusions, and reversed it in live screening: two false Ineligible verdicts for patients recorded as EGFR negative. Every guardrail lowered over-confident positives; none caught a confident negative. Applying direction in code removes this class of error by construction, as D-3 does for the verdict cap. Evidence: [model-evaluations.md, E-4](model-evaluations.md#e-4-exclusions-read-backwards-egfr-nct06568939).
 
 ### D-15. Eligibility reasoning uses `gpt-4o`
 *2026-12-07 · US-2.3, US-2.4, US-3.3, US-3.4*
 
 The default `OPENAI_ELIGIBILITY_MODEL` is `gpt-4o`, replacing `gpt-4o-mini`. Any model change is judged on the known-hard cases (US-2.3) and a whole-trial screening, not on cost alone. Batch reuse requires the configured model, so a switch re-judges stored AI verdicts on the next screening instead of keeping the old model's.
 
-**Why:** `gpt-4o-mini` read a recorded EGFR NEGATIVE as "no known EGFR status" in 4 of 4 runs, even with a prompt example stating the exact case. That false negative cost a patient a trial (SYNTH-PT-013, NCT06568939). On the same seven candidates, `gpt-4o` corrected both wrong verdicts, and every Ineligible verdict it gave rested on a recorded fact. A wrong exclusion is the costliest error this product can make, and the run limits of D-13 keep the higher cost (roughly 15–20× per call) bounded.
+**Why:** `gpt-4o-mini` read a recorded EGFR NEGATIVE as "no known EGFR status" in 4 of 4 runs, even with a prompt example stating the exact case. That false negative cost a patient a trial (SYNTH-PT-013, NCT06568939). On the same seven candidates, `gpt-4o` corrected both wrong verdicts, and every Ineligible verdict it gave rested on a recorded fact. A wrong exclusion is the costliest error this product can make, and the run limits of D-13 keep the higher cost (roughly 15–20× per call) bounded. Evidence: [model-evaluations.md, E-7 to E-9](model-evaluations.md#e-7-a-known-status-is-met-by-a-negative-result).
 
 ---
 
@@ -143,14 +143,14 @@ The default `OPENAI_ELIGIBILITY_MODEL` is `gpt-4o`, replacing `gpt-4o-mini`. Any
 These decisions span stories and need a single answer. Detail and proposals are in the stories listed against each one.
 
 ### O-1. Keep the local catalog, sites and embeddings current
-*US-1.2 Open Decisions 1–2, US-3.1 Open Decision 1, US-3.2*
+*US-1.2, US-3.1, US-3.2*
 
 Nothing refreshes trials, sites or embeddings automatically. A trial that stops recruiting stays `RECRUITING` locally, outdated criteria keep being evaluated, and embeddings left pending after an outage are never retried.
 *Proposed:* one nightly job that re-fetches every catalog trial by NCT ID and then runs the idempotent embedding refresh; a just-in-time re-fetch before evaluation and before listing sites; a freshness warning.
 **Blocked by O-2.**
 
 ### O-2. Base staleness on what changed, not on when it was synced
-*US-2.4 (Open), US-1.2 Open Decision 3*
+*US-2.4, US-1.2*
 
 `is_stale` compares timestamps only, so any re-sync marks a match stale, even one where only a site changed. Once O-1 runs nightly, every match would turn stale every night.
 *Proposed:* compare the trial facts and `evaluated_criteria_sha256` recorded on the match with the current trial.

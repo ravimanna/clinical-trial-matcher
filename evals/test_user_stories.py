@@ -15,6 +15,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 USER_STORIES = PROJECT_ROOT / "docs" / "user-stories.md"
 DECISIONS = PROJECT_ROOT / "docs" / "decisions.md"
 CODE_TOUR = PROJECT_ROOT / "docs" / "code-tour.md"
+MODEL_EVALUATIONS = PROJECT_ROOT / "docs" / "model-evaluations.md"
+# Docs whose paths and story references must exist (the stories themselves are checked above).
+SUPPORTING_DOCS = (DECISIONS, CODE_TOUR, MODEL_EVALUATIONS)
 EVALS_DIR = PROJECT_ROOT / "evals"
 
 _VERIFIED_BY_MARKER = "*Verified by*"
@@ -125,8 +128,9 @@ def find_missing_tour_symbols(document: str, root: Path) -> list[str]:
 
 
 def test_every_verified_by_citation_names_an_existing_test() -> None:
-    document = USER_STORIES.read_text(encoding="utf-8")
-    assert find_orphaned_citations(document, defined_test_names(EVALS_DIR)) == []
+    defined = defined_test_names(EVALS_DIR)
+    for doc in (USER_STORIES, MODEL_EVALUATIONS):
+        assert find_orphaned_citations(doc.read_text(encoding="utf-8"), defined) == [], doc.name
 
 
 def test_user_stories_cite_verifying_tests() -> None:
@@ -169,13 +173,13 @@ def test_traceability_guardrail_flags_a_missing_test() -> None:
 
 
 def test_decision_log_and_code_tour_name_only_existing_paths() -> None:
-    for doc in (DECISIONS, CODE_TOUR):
+    for doc in SUPPORTING_DOCS:
         assert find_missing_doc_paths(doc.read_text(encoding="utf-8"), PROJECT_ROOT) == [], doc.name
 
 
 def test_decision_log_and_code_tour_cite_only_existing_stories() -> None:
     known = story_ids(USER_STORIES.read_text(encoding="utf-8"))
-    for doc in (DECISIONS, CODE_TOUR):
+    for doc in SUPPORTING_DOCS:
         assert find_unknown_story_references(doc.read_text(encoding="utf-8"), known) == [], doc.name
 
 
