@@ -536,23 +536,73 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 
 ---
 
-## Phase 4 (Week 4): Stateful LangGraph HITL Workflow, Coordinator Co-Pilot & MCP Server
-*Focus: Durable PostgreSQL thread checkpointing, multi-turn coordinator chat, mandatory human sign-off, and MCP tool interoperability.*
+## Phase 4 (Week 4): Human Sign-Off, PII Scrubber, Coordinator Co-Pilot & MCP Server
+*Focus: Every change checked before it merges, mandatory human sign-off on every AI recommendation, free text scrubbed before it reaches a model, multi-turn coordinator chat, and MCP tool interoperability.*
+*Order (2026-12-08): US-4.0 → US-4.2 → US-5.1 → US-4.1 → US-4.3. Story IDs are identifiers, not positions: they are never renumbered, so existing references keep pointing at the right story. US-4.0 was split out of US-5.3a and US-5.1 moved up from Phase 5.*
+
+* **US-4.0: Every Change Is Checked on a Clean Machine Before It Merges**
+  * **Status:** Planned · **Enabler** · split out of US-5.3a (2026-12-08)
+  * **As a** Platform Engineer,
+  * **I want** every pushed change checked automatically on a clean machine, and `main` to accept only changes that pass,
+  * **So that** a story is done when its tests pass anywhere, not only on the machine of whoever ran them last, and a tester's acceptance tests act as a gate rather than advice.
+  * **Acceptance Criteria:**
+    * **Given** a push to any branch or an update to a pull request, **then** linting, formatting, type checks, the full test suite and the migration drift check run against a freshly created database with vector support, using exactly the locked dependency versions.
+    * **Given** a pull request whose checks fail, **then** it cannot be merged into `main`; a story branch may stay failing while its acceptance tests are still being made to pass.
+    * **[Safety]** The checks build the database from migrations alone, so a model change without a migration, or a test that only passes against leftover local data, fails.
+    * Tests that call real external APIs never run on a push; they stay opt-in.
+  * **Implementation & Guardrails (planned):** `.github/workflows/ci.yml` (PostgreSQL + `pgvector` service container, `uv` from `uv.lock`, the `CLAUDE.md` §6 gates) and branch protection on `main` requiring it.
+
+* **US-4.2: Clinician Sign-Off on Every AI Recommendation**
+  * **Status:** Planned · 3 open decisions · **Depends on:** US-2.4, US-4.0
+  * **As a** Treating Physician,
+  * **I want to** accept or reject each AI eligibility recommendation, with my reason,
+  * **So that** no patient is referred on an AI verdict that no clinician has checked.
+  * **Acceptance Criteria:**
+    * **[Safety]** Every recommendation without a review is shown as pending review wherever results appear: a single result, the result list, a cohort shortlist and a patient search. **Given** a recommendation has been reviewed, **then** every one of those places shows the review's decision instead.
+    * **Given** a pending result, **when** an identified reviewer accepts or rejects it with a reason, **then** the decision is recorded, and the result shows it with who decided and when.
+    * **[Compliance]** A review without an identified reviewer or without a reason is refused, and nothing is saved.
+    * **[Safety]** A review never changes the AI's verdict, clauses or missing-workup flags: the record always shows both what the AI said and what the human decided.
+    * **[Safety]** A review applies only to the evaluation the reviewer saw. **Given** the result was re-evaluated after the reviewer opened it, **then** the review is refused.
+    * **[Safety]** **Given** a result is stale (its chart or trial changed since it was evaluated), **then** it cannot be accepted until it is re-evaluated.
+    * **Given** a reviewed result is re-evaluated, **then** it returns to pending review, and its earlier reviews stay in its history.
+    * **[Compliance]** Reviews are only ever added, never edited or deleted. A later review supersedes an earlier one, and the full history is visible. Each review is audited together with the review itself, or neither is saved.
+    * A review of a result that does not exist is reported as not found.
+  * **Implementation & Guardrails (planned):**
+    * **Contract.** `POST /api/v1/eligibility/matches/{match_id}/reviews` (`decision`: `ACCEPTED` or `REJECTED`; `reason`; the `evaluated_at` the reviewer saw) → `201` with the review; `X-Actor-ID` required via `ClinicalActorContextDep`. `GET /api/v1/eligibility/matches/{match_id}/reviews` returns the history. `review_status` on every match (D-10) becomes `ACCEPTED`, `REJECTED` or `PENDING_REVIEW`, still computed on read. Unknown match `404`; missing actor or reason `422`; a superseded evaluation or a stale acceptance `400` with `MATCH_RE_EVALUATED_SINCE_REVIEW` or `MATCH_STALE` (the error table has no `409`). Audited as `MATCH_REVIEWED`.
+    * **The AI verdict is never edited.** Each review is a separate append-only record referencing the match and the `MATCH_EVALUATED` audit entry it reviewed, so the record always shows both what the AI said and what the human decided.
+    * **Planned acceptance tests** (the tester's red list, `evals/acceptance/test_us_4_2_sign_off.py`; each must be seen to fail before the code exists):
+      * `test_unreviewed_match_is_pending_review_on_every_surface`: a regression guard that **passes before any code is written**, because every surface already reports pending (D-10). Expect it green.
+      * `test_reviewed_match_shows_its_decision_on_every_surface`: the red counterpart, parametrised over `GET /eligibility/matches/{match_id}`, `GET /eligibility/matches`, `POST /eligibility/cohort-screenings` and `POST /eligibility/patient-searches`, so a surface still reporting pending fails by name. A match reused by a batch keeps its review.
+      * `test_reviewer_can_accept_or_reject_with_a_reason`
+      * `test_review_without_actor_or_reason_is_422_and_writes_nothing`
+      * `test_review_never_changes_the_ai_verdict`
+      * `test_review_of_a_superseded_evaluation_is_refused`
+      * `test_stale_match_cannot_be_accepted`
+      * `test_re_evaluation_returns_the_match_to_pending_review`
+      * `test_every_review_is_audited_and_history_is_kept`
+      * `test_review_of_unknown_match_is_404`
+  * **Open Decisions** (settle before the tester starts):
+    1. **Mechanism.** A plain append-only review record, or a LangGraph `interrupt()` gate resumed by the review? The criteria hold either way. *Proposed:* the plain record, keeping LangGraph for US-4.1, where conversation state needs it (D-11).
+    2. **Who may review.** `X-Actor-Role` is free text today. *Proposed:* only clinical roles (`PHYSICIAN`, `COORDINATOR`) may review, any other role is refused, until real authentication replaces the headers.
+    3. **What a rejection means.** *Proposed:* a rejection disagrees with the recommendation but creates no new verdict; the AI verdict stands, labelled rejected. A clinician overriding a verdict would be a separate story.
+
+* **US-5.1: Automated PII Redaction Guardrail**
+  * **Status:** Planned · moved from Phase 5 (2026-12-08): built before US-4.1, its first free-text caller. Its criteria are rewritten when it is picked up.
+  * **As a** Healthcare Security Architect,
+  * **I want** accidental identifiers (SSNs, phone numbers, MRNs, emails) scrubbed from free-text clinical notes prior to LLM transmission,
+  * **So that** sensitive patient information never reaches external model APIs.
+  * **Acceptance Criteria:**
+    * `app/core/pii_scrubber.py` redacts US SSNs (`[REDACTED_SSN]`), phone numbers (`[REDACTED_PHONE]`), email addresses (`[REDACTED_EMAIL]`), and `MRN-`/`MRN:` tokens (`[REDACTED_MRN]`) while preserving clinical lab values (e.g., `eGFR 68.5`, `ECOG 1`) intact.
+  * **Implementation & Guardrails (planned):**
+    * **Cannot be bypassed.** Introduce a reasoner Protocol at this point, and wrap the LLM reasoner in a `ScrubbingReasoner` applied in `app/core/dependencies.py`, with a guardrail test asserting the dependency factory never returns an unwrapped reasoner.
 
 * **US-4.1: Multi-Turn Coordinator Co-Pilot Q&A**
+  * **Status:** Planned · **Depends on:** US-5.1 (the coordinator's questions are free text), US-4.2 (so the co-pilot can explain a result's review state). Its criteria are rewritten when it is picked up.
   * **As a** Clinical Trial Coordinator,
   * **I want to** ask follow-up questions about why a patient met or failed specific protocol rules within the same session,
   * **So that** I can clarify borderline clinical edge cases before consulting the principal investigator.
   * **Acceptance Criteria:**
     * LangGraph persists thread state and message history in PostgreSQL via `AsyncPostgresSaver` keyed by `thread_id`.
-* **US-4.2: Mandatory Human-in-the-Loop (HITL) Sign-Off Gate**
-  * **As a** Clinical Safety & Compliance Reviewer,
-  * **I want** every AI trial recommendation to pause at an approval checkpoint until an authorized coordinator submits a signed determination,
-  * **So that** no patient referral is finalized without human clinical oversight.
-  * **Acceptance Criteria:**
-    * LangGraph suspends execution at `human_review_gate` (`interrupt()`) until `POST /api/v1/eligibility/matches/{match_id}/review` resumes the thread (`Command(resume=...)`) with `reviewer_id`, `approved`, and `reason_for_change`, writing a `HUMAN_IN_THE_LOOP_SIGNOFF` audit entry.
-  * **Implementation & Guardrails (planned):**
-    * **The AI verdict is never edited.** The reviewer's decision is a separate append-only `MatchDetermination` referencing the match and the `MATCH_EVALUATED` audit entry it reviewed, so the record always shows both what the AI said and what the human decided. The graph node in `app/agents/` calls services; it does not decide eligibility itself.
 
 * **US-4.3: Model Context Protocol (MCP) Tool Server**
   * **As an** Enterprise AI Platform Architect,
@@ -563,17 +613,8 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 
 ---
 
-## Phase 5 (Weeks 5–6): PII Scrubber, Two-Pane Streamlit UI, Automated Evals & Cloud Deployment
-*Focus: Input sanitization, multi-mode reviewer UI, CI evaluation gates, Docker/AWS deployment, and 90-second portfolio demo.*
-
-* **US-5.1: Automated PII Redaction Guardrail**
-  * **As a** Healthcare Security Architect,
-  * **I want** accidental identifiers (SSNs, phone numbers, MRNs, emails) scrubbed from free-text clinical notes prior to LLM transmission,
-  * **So that** sensitive patient information never reaches external model APIs.
-  * **Acceptance Criteria:**
-    * `app/core/pii_scrubber.py` redacts US SSNs (`[REDACTED_SSN]`), phone numbers (`[REDACTED_PHONE]`), email addresses (`[REDACTED_EMAIL]`), and `MRN-`/`MRN:` tokens (`[REDACTED_MRN]`) while preserving clinical lab values (e.g., `eGFR 68.5`, `ECOG 1`) intact.
-  * **Implementation & Guardrails (planned):**
-    * **Cannot be bypassed.** Introduce a reasoner Protocol at this point, and wrap the LLM reasoner in a `ScrubbingReasoner` applied in `app/core/dependencies.py`, with a guardrail test asserting the dependency factory never returns an unwrapped reasoner.
+## Phase 5 (Weeks 5–6): Two-Pane Streamlit UI, Automated Clinical Evals & Cloud Deployment
+*Focus: Multi-mode reviewer UI, automated clinical evals, Docker/AWS deployment, and 90-second portfolio demo. CI moved to US-4.0 and the PII scrubber (US-5.1) to Phase 4 (2026-12-08).*
 
 * **US-5.2a: Point-of-Care Streamlit Workbench (`Patient -> Trials`)**
   * **As a** Clinical Trial Coordinator,
@@ -589,12 +630,13 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **Acceptance Criteria:**
     * Tab 2 invokes `POST /api/v1/eligibility/cohort-screenings` (US-3.3) and displays ranked candidates with verdicts, missing lab flags, and nearest recruiting site distances.
 
-* **US-5.3a: Automated Clinical Evals & GitHub Actions CI**
+* **US-5.3a: Automated Clinical Evals**
+  * **Status:** Planned · **Depends on:** US-4.0 (CI, split out of this story on 2026-12-08)
   * **As an** AI Engineering Lead,
-  * **I want** automated `pytest` clinical accuracy/citation evals, Ruff linting, Pyright type checks, and Docker build verification running on every push,
-  * **So that** regressions are caught automatically before deployment.
+  * **I want** automated clinical accuracy and citation evals that run in CI alongside the gates from US-4.0, plus a Docker build check once US-5.3b adds the image,
+  * **So that** regressions in the model's clinical reasoning are caught automatically before deployment.
   * **Acceptance Criteria:**
-    * `.github/workflows/ci.yml` runs `ruff`, `pyright`, `pytest evals/ -v`, and `docker build` cleanly on every push and pull request.
+    * The CI pipeline from US-4.0 also runs the clinical accuracy and citation evals, and verifies the `docker build` once US-5.3b provides a `Dockerfile`.
   * **Notes:** The clinical accuracy evals start from the known-hard set in US-2.3 (Decisions, 2026-12-07; `KNOWN_HARD_CASES`). Whole-trial cases replay a live screening from a fixture (`evals/data/whole_trial_*.json`, `test_whole_trial_known_hard_case`), because some misreadings appear only when the model sees a trial's full criteria and title. Live model calls stay out of the per-push run unless a key and budget are provided for CI.
 
 * **US-5.3b: Full-Stack Dockerization, AWS Deployment & 90-Second Demo**
