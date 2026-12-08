@@ -2,4 +2,4 @@
 
 
 def test_ci_gate_demo_fails_on_purpose() -> None:
-    assert False, "deliberate failure to prove the CI gate"
+    assert sum([1, 1]) == 3, "deliberate failure to prove the CI gate"
