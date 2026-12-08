@@ -553,7 +553,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **Implementation & Guardrails (planned):** `.github/workflows/ci.yml` (PostgreSQL + `pgvector` service container, `uv` from `uv.lock`, the `CLAUDE.md` §6 gates) and branch protection on `main` requiring it.
 
 * **US-4.2: Clinician Sign-Off on Every AI Recommendation**
-  * **Status:** Planned · 3 open decisions · **Depends on:** US-2.4, US-4.0
+  * **Status:** Planned · **Depends on:** US-2.4, US-4.0
   * **As a** Treating Physician,
   * **I want to** accept or reject each AI eligibility recommendation, with my reason,
   * **So that** no patient is referred on an AI verdict that no clinician has checked.
@@ -561,6 +561,8 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **[Safety]** Every recommendation without a review is shown as pending review wherever results appear: a single result, the result list, a cohort shortlist and a patient search. **Given** a recommendation has been reviewed, **then** every one of those places shows the review's decision instead.
     * **Given** a pending result, **when** an identified reviewer accepts or rejects it with a reason, **then** the decision is recorded, and the result shows it with who decided and when.
     * **[Compliance]** A review without an identified reviewer or without a reason is refused, and nothing is saved.
+    * **[Security]** Only clinical roles (physician or coordinator) may review; a review from any other role is refused, and nothing is saved.
+    * **[Safety]** A rejection records that the reviewer disagrees, with their reason; it never creates or substitutes a verdict, and a rejected result is never presented as eligible for referral.
     * **[Safety]** A review never changes the AI's verdict, clauses or missing-workup flags: the record always shows both what the AI said and what the human decided.
     * **[Safety]** A review applies only to the evaluation the reviewer saw. **Given** the result was re-evaluated after the reviewer opened it, **then** the review is refused.
     * **[Safety]** **Given** a result is stale (its chart or trial changed since it was evaluated), **then** it cannot be accepted until it is re-evaluated.
@@ -568,23 +570,26 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **[Compliance]** Reviews are only ever added, never edited or deleted. A later review supersedes an earlier one, and the full history is visible. Each review is audited together with the review itself, or neither is saved.
     * A review of a result that does not exist is reported as not found.
   * **Implementation & Guardrails (planned):**
-    * **Contract.** `POST /api/v1/eligibility/matches/{match_id}/reviews` (`decision`: `ACCEPTED` or `REJECTED`; `reason`; the `evaluated_at` the reviewer saw) → `201` with the review; `X-Actor-ID` required via `ClinicalActorContextDep`. `GET /api/v1/eligibility/matches/{match_id}/reviews` returns the history. `review_status` on every match (D-10) becomes `ACCEPTED`, `REJECTED` or `PENDING_REVIEW`, still computed on read. Unknown match `404`; missing actor or reason `422`; a superseded evaluation or a stale acceptance `400` with `MATCH_RE_EVALUATED_SINCE_REVIEW` or `MATCH_STALE` (the error table has no `409`). Audited as `MATCH_REVIEWED`.
+    * **Contract.** `POST /api/v1/eligibility/matches/{match_id}/reviews` (`decision`: `ACCEPTED` or `REJECTED`; `reason`; the `evaluated_at` the reviewer saw) → `201` with the review; `X-Actor-ID` required via `ClinicalActorContextDep`. `GET /api/v1/eligibility/matches/{match_id}/reviews` returns the history. `review_status` on every match (D-10) becomes `ACCEPTED`, `REJECTED` or `PENDING_REVIEW`, still computed on read. Unknown match `404`; missing actor or reason `422`; a non-clinical role `403 REVIEWER_ROLE_NOT_PERMITTED` (a new `AppError` subclass in the error table, which has no `403` today); a superseded evaluation or a stale acceptance `400` with `MATCH_RE_EVALUATED_SINCE_REVIEW` or `MATCH_STALE` (the table has no `409`). Audited as `MATCH_REVIEWED`.
+    * **A plain record, not a paused workflow.** No LangGraph and no checkpointer: a review is an append-only row, and `review_status` is derived from the latest review of the current evaluation on read.
     * **The AI verdict is never edited.** Each review is a separate append-only record referencing the match and the `MATCH_EVALUATED` audit entry it reviewed, so the record always shows both what the AI said and what the human decided.
     * **Planned acceptance tests** (the tester's red list, `evals/acceptance/test_us_4_2_sign_off.py`; each must be seen to fail before the code exists):
       * `test_unreviewed_match_is_pending_review_on_every_surface`: a regression guard that **passes before any code is written**, because every surface already reports pending (D-10). Expect it green.
       * `test_reviewed_match_shows_its_decision_on_every_surface`: the red counterpart, parametrised over `GET /eligibility/matches/{match_id}`, `GET /eligibility/matches`, `POST /eligibility/cohort-screenings` and `POST /eligibility/patient-searches`, so a surface still reporting pending fails by name. A match reused by a batch keeps its review.
       * `test_reviewer_can_accept_or_reject_with_a_reason`
       * `test_review_without_actor_or_reason_is_422_and_writes_nothing`
+      * `test_review_by_a_non_clinical_role_is_403_and_writes_nothing`
+      * `test_rejection_keeps_the_ai_verdict_and_is_never_shown_as_eligible`
       * `test_review_never_changes_the_ai_verdict`
       * `test_review_of_a_superseded_evaluation_is_refused`
       * `test_stale_match_cannot_be_accepted`
       * `test_re_evaluation_returns_the_match_to_pending_review`
       * `test_every_review_is_audited_and_history_is_kept`
       * `test_review_of_unknown_match_is_404`
-  * **Open Decisions** (settle before the tester starts):
-    1. **Mechanism.** A plain append-only review record, or a LangGraph `interrupt()` gate resumed by the review? The criteria hold either way. *Proposed:* the plain record, keeping LangGraph for US-4.1, where conversation state needs it (D-11).
-    2. **Who may review.** `X-Actor-Role` is free text today. *Proposed:* only clinical roles (`PHYSICIAN`, `COORDINATOR`) may review, any other role is refused, until real authentication replaces the headers.
-    3. **What a rejection means.** *Proposed:* a rejection disagrees with the recommendation but creates no new verdict; the AI verdict stands, labelled rejected. A clinician overriding a verdict would be a separate story.
+  * **Decisions** (2026-12-08):
+    * **A plain append-only review record, not a LangGraph `interrupt()` gate.** Nothing in sign-off needs a paused process: a review is a record that arrives later. LangGraph would add a checkpointer with its own tables and connection, drift-check and test-rollback exceptions, and a graph run for every match, batch results included. It is kept for US-4.1, where conversation state needs it (D-11).
+    * **Only clinical roles may review: `PHYSICIAN` and `COORDINATOR`.** Any other role is refused. The role is still a header until real authentication replaces it, but the rule is now explicit and tested. Whether a coordinator's acceptance needs a physician co-signature is deferred ([Deferred Work](#deferred-work)).
+    * **A rejection disagrees; it does not override.** The AI verdict stands, labelled rejected, with the reviewer's reason. A clinician setting their own verdict would be a second decision path beside the hard rules and the verdict cap (D-1, D-3), so it is a separate story if ever needed ([Deferred Work](#deferred-work)).
 
 * **US-5.1: Automated PII Redaction Guardrail**
   * **Status:** Planned · moved from Phase 5 (2026-12-08): built before US-4.1, its first free-text caller. Its criteria are rewritten when it is picked up.
@@ -664,3 +669,5 @@ Work postponed on purpose, each item with the trigger to revisit it and the stor
 | Geocoding patients who have a zip code but no coordinates | Never by an outside service: it would send patient location | US-3.2 |
 | `INSERT … ON CONFLICT` for concurrent facility upserts | Ingestion runs concurrently (O-1) | US-1.3 |
 | Readiness probe (database connectivity and migration head) | Deployment (US-5.3b) | US-0.2a |
+| Physician co-signature of a coordinator's acceptance | Real authentication replaces the actor headers, or a clinical reviewer asks for it | US-4.2 |
+| A clinician overriding the AI verdict, as its own story with its own safety rules | Reviewers need to record a different verdict, not only disagree | US-4.2 |

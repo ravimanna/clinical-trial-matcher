@@ -53,7 +53,7 @@ routers → services → {repositories, clients, domain} → {models, schemas, c
 | Repositories | `app/repositories/` | Domain queries and upserts. They call `flush()` only and never commit. |
 | Clients | `app/clients/` | Typed async integrations that normalize upstream payloads immediately |
 | Models / Schemas | `app/models/`, `app/schemas/` | SQLAlchemy 2.0 entities and Pydantic v2 DTOs and transfer records |
-| Agents | `app/agents/` | LangGraph graph, checkpointer and HITL interrupt (Phase 4) |
+| Agents | `app/agents/` | LangGraph graph and checkpointer for the multi-turn Co-Pilot (US-4.1) |
 | Evals | `evals/` | Unit, integration, architecture-guardrail and AI evaluation tests |
 
 New to the codebase? The [code tour](code-tour.md) follows one eligibility evaluation through every layer. Engineering rules for contributors are in [CLAUDE.md](../CLAUDE.md).
@@ -66,7 +66,7 @@ New to the codebase? The [code tour](code-tour.md) follows one eligibility evalu
 - **PostgreSQL 16 + pgvector**, **SQLAlchemy 2.0 (async, asyncpg)**, **Alembic**
 - **httpx** for upstream calls, with bounded exponential-backoff retries
 - **OpenAI**: `gpt-4o` structured outputs for clause-level reasoning, `text-embedding-3-small` for ranking
-- **LangGraph** with `AsyncPostgresSaver` for the HITL workflow and Co-Pilot (planned)
+- **LangGraph** with `AsyncPostgresSaver` for the multi-turn Co-Pilot (planned)
 - **FastMCP** to expose trial search as MCP tools (planned)
 - **Streamlit** reviewer UI (planned)
 - **pytest**, **ruff**, **pyright**
@@ -217,7 +217,7 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | **Zero PHI** | Patients must match `SYNTH-PT-*`, and the seed schema uses `extra="forbid"`, so stray identifier fields are rejected. |
 | **PII scrubbing** *(planned, US-5.1)* | SSNs, phone numbers, emails and MRNs are redacted from free text before any LLM call. Lab values such as `eGFR 68.5` are kept. |
 | **No false-positive eligibility** | The verdict cap is code, not prompt: a validator forces any `VIOLATED` clause to `INELIGIBLE`, and any unknown clause or missing item to at most `POTENTIALLY_ELIGIBLE`. The model only says whether the chart shows each criterion; code decides what that means for eligibility. A clause decided without chart evidence becomes unknown, and recorded-fact hard rules always win (US-2.3, US-2.4). |
-| **Mandatory human sign-off** *(planned, US-4.2)* | Every verdict is returned as `PENDING_REVIEW` today. The LangGraph `interrupt()` will hold each recommendation until a reviewer resumes it with `reviewer_id`, `approved` and `reason_for_change`. |
+| **Mandatory human sign-off** *(planned, US-4.2)* | Every verdict is returned as `PENDING_REVIEW` today. A physician or coordinator will accept or reject each recommendation with a reason, recorded as an append-only review that never edits the AI's verdict and is audited as `MATCH_REVIEWED`. |
 | **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and a SHA-256 digest over all of them. The repository has no update or delete methods (a guardrail test checks this), and a database trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`. |
 | **Integrity check** | Read endpoints reload each row from the database and recompute its digest, so a row altered without updating its digest is flagged, and a row with an unrecognised digest scheme fails rather than passes. A row whose content and digest were both rewritten still passes. See [Why this architecture?](#why-this-architecture) for what full tamper-evidence would need. |
 | **Privacy-safe logging** | Logs are single-line JSON with IDs, verdicts and latency only. No payload values are logged. Exceptions are logged by type and stack frames without their messages outside `ENVIRONMENT=local`, and third-party loggers are capped so `DEBUG` never writes the chart sent to OpenAI ([D-8](cross-story-decisions.md#d-8-patient-data-never-leaves-through-logs-errors-or-the-ai-payload)). |
