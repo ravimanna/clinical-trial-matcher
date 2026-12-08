@@ -53,7 +53,7 @@ routers → services → {repositories, clients, domain} → {models, schemas, c
 | Repositories | `app/repositories/` | Domain queries and upserts. They call `flush()` only and never commit. |
 | Clients | `app/clients/` | Typed async integrations that normalize upstream payloads immediately |
 | Models / Schemas | `app/models/`, `app/schemas/` | SQLAlchemy 2.0 entities and Pydantic v2 DTOs and transfer records |
-| Agents | `app/agents/` | LangGraph graph, checkpointer and HITL interrupt (Phase 4) |
+| Agents | `app/agents/` | LangGraph graph and checkpointer for the multi-turn Co-Pilot (US-4.1) |
 | Evals | `evals/` | Unit, integration, architecture-guardrail and AI evaluation tests |
 
 New to the codebase? The [code tour](code-tour.md) follows one eligibility evaluation through every layer. Engineering rules for contributors are in [CLAUDE.md](../CLAUDE.md).
@@ -66,7 +66,7 @@ New to the codebase? The [code tour](code-tour.md) follows one eligibility evalu
 - **PostgreSQL 16 + pgvector**, **SQLAlchemy 2.0 (async, asyncpg)**, **Alembic**
 - **httpx** for upstream calls, with bounded exponential-backoff retries
 - **OpenAI**: `gpt-4o` structured outputs for clause-level reasoning, `text-embedding-3-small` for ranking
-- **LangGraph** with `AsyncPostgresSaver` for the HITL workflow and Co-Pilot (planned)
+- **LangGraph** with `AsyncPostgresSaver` for the multi-turn Co-Pilot (planned)
 - **FastMCP** to expose trial search as MCP tools (planned)
 - **Streamlit** reviewer UI (planned)
 - **pytest**, **ruff**, **pyright**
@@ -198,7 +198,8 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 
 | Method | Path | Story |
 |---|---|---|
-| `POST` | `/api/v1/eligibility/matches/{match_id}/review` | US-4.2: resume the HITL gate with a signed determination |
+| `POST` | `/api/v1/eligibility/matches/{match_id}/reviews` | US-4.2: a clinician accepts or rejects an AI recommendation, with a reason |
+| `GET` | `/api/v1/eligibility/matches/{match_id}/reviews` | US-4.2: a result's review history |
 
 ### Conventions
 
@@ -216,12 +217,12 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | **Zero PHI** | Patients must match `SYNTH-PT-*`, and the seed schema uses `extra="forbid"`, so stray identifier fields are rejected. |
 | **PII scrubbing** *(planned, US-5.1)* | SSNs, phone numbers, emails and MRNs are redacted from free text before any LLM call. Lab values such as `eGFR 68.5` are kept. |
 | **No false-positive eligibility** | The verdict cap is code, not prompt: a validator forces any `VIOLATED` clause to `INELIGIBLE`, and any unknown clause or missing item to at most `POTENTIALLY_ELIGIBLE`. The model only says whether the chart shows each criterion; code decides what that means for eligibility. A clause decided without chart evidence becomes unknown, and recorded-fact hard rules always win (US-2.3, US-2.4). |
-| **Mandatory human sign-off** *(planned, US-4.2)* | Every verdict is returned as `PENDING_REVIEW` today. The LangGraph `interrupt()` will hold each recommendation until a reviewer resumes it with `reviewer_id`, `approved` and `reason_for_change`. |
+| **Mandatory human sign-off** *(planned, US-4.2)* | Every verdict is returned as `PENDING_REVIEW` today. A physician or coordinator will accept or reject each recommendation with a reason, recorded as an append-only review that never edits the AI's verdict and is audited as `MATCH_REVIEWED`. |
 | **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and a SHA-256 digest over all of them. The repository has no update or delete methods (a guardrail test checks this), and a database trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`. |
 | **Integrity check** | Read endpoints reload each row from the database and recompute its digest, so a row altered without updating its digest is flagged, and a row with an unrecognised digest scheme fails rather than passes. A row whose content and digest were both rewritten still passes. See [Why this architecture?](#why-this-architecture) for what full tamper-evidence would need. |
 | **Privacy-safe logging** | Logs are single-line JSON with IDs, verdicts and latency only. No payload values are logged. Exceptions are logged by type and stack frames without their messages outside `ENVIRONMENT=local`, and third-party loggers are capped so `DEBUG` never writes the chart sent to OpenAI ([D-8](cross-story-decisions.md#d-8-patient-data-never-leaves-through-logs-errors-or-the-ai-payload)). |
 
-Audit events: `STUDY_INGESTED`, `PATIENT_SEEDED`, `MATCH_EVALUATED`, `COHORT_SCREENING` and `PATIENT_SEARCH` are recorded today. `HUMAN_IN_THE_LOOP_SIGNOFF` is planned (US-4.2).
+Audit events: `STUDY_INGESTED`, `PATIENT_SEEDED`, `MATCH_EVALUATED`, `COHORT_SCREENING` and `PATIENT_SEARCH` are recorded today. `MATCH_REVIEWED` is planned (US-4.2).
 
 The ledger is *inspired by* 21 CFR Part 11 to show the design pattern. This project is a portfolio and reference implementation. It is not a validated system and must not be used for real clinical decisions.
 
@@ -256,6 +257,7 @@ alembic check                 # confirms there is no drift between models and mi
 - **Isolated database:** tests run against a disposable `<db>_test` database, which is recreated and migrated once per session. Set `TEST_DATABASE_URL` to override it; names that don't end in `_test` are refused.
 - **Per-test rollback:** each test runs inside an outer transaction that is rolled back afterward.
 - **No live network by default:** ClinicalTrials.gov, the Census and OpenAI are faked at the transport layer with `httpx.MockTransport`, and retry delays are set to zero. Live-model tests are opt-in with `pytest -m live` and need `OPENAI_API_KEY`; their findings are recorded in [model-evaluations.md](model-evaluations.md).
+- **How work flows:** roles (tester, developer, reviewer), the branch-to-production flow, environments and the full map of test suites are in [development-process.md](development-process.md).
 - **Architecture guardrails:** `evals/test_architecture_guardrails.py` checks that imports only point downward (with an AST scan), that every route uses a single DB session, that every model module is registered, that constraint names are deterministic, and that log `extra` keys don't collide with `LogRecord` attributes. Each guardrail has a negative control that proves it can fail. `evals/test_audit_log_repository.py` checks that the audit repository stays append-only.
 
 ---
@@ -268,8 +270,8 @@ alembic check                 # confirms there is no drift between models and mi
 | 1 | ClinicalTrials.gov v2 client, idempotent ingest, facility MDM, catalog APIs, audit ledger and integrity API | ✅ Done |
 | 2 | Synthetic patient registry, deterministic pre-filter, structured LLM reasoning, eligibility API | ✅ Done |
 | 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening, point-of-care trial search | ✅ Done |
-| 4 | LangGraph HITL workflow, multi-turn Co-Pilot, MCP tool server | Planned |
-| 5 | PII scrubber, two-pane Streamlit UI, GitHub Actions CI, Docker and AWS ECS/Fargate deployment, demo video | Planned |
+| 4 | GitHub Actions CI, clinician sign-off, PII scrubber, multi-turn Co-Pilot (LangGraph), MCP tool server | Planned |
+| 5 | Two-pane Streamlit UI, automated clinical evals, Docker and AWS ECS/Fargate deployment, demo video | Planned |
 
 The user stories and acceptance criteria are in [user-stories.md](user-stories.md). Decisions that span several stories and the open questions between them are in [cross-story-decisions.md](cross-story-decisions.md); deferred work closes the user stories. Evidence from live runs of the eligibility model is in [model-evaluations.md](model-evaluations.md).
 
@@ -292,7 +294,7 @@ clinical-trial-matcher/
 │   ├── agents/               # LangGraph (Phase 4)
 │   ├── routers/              # Thin APIRouters
 │   └── data/                 # Synthetic scenario fixtures
-├── docs/                     # README, architecture diagram, user stories, cross-story decisions, code tour
+├── docs/                     # README, architecture diagram, user stories, cross-story decisions, code tour, development process
 ├── evals/                    # Test suite
 ├── ui/                       # Streamlit reviewer UI (Phase 5)
 ├── docker-compose.yml
