@@ -8,10 +8,11 @@ Hierarchy (business-rule failures and upstream failures are siblings, never pare
     AppError
     ├── DomainError                 400 — a business rule was violated
     │   └── ResourceNotFoundError   404 — a requested domain entity does not exist
+    ├── PermissionDeniedError       403 — the actor's role may not perform this action
     └── ExternalIntegrationError    502 — an upstream system failed
 
 Keeping them separate means `except DomainError:` in a service (e.g. a business-rule fallback)
-can never accidentally swallow a ClinicalTrials.gov or LLM outage.
+can never accidentally swallow a ClinicalTrials.gov or LLM outage, nor a refused role.
 
 `message` is returned to API clients verbatim: never put upstream response bodies, patient
 free text, or other PHI in it. Chain the original cause with `raise ... from exc` instead.
@@ -39,6 +40,12 @@ class ResourceNotFoundError(DomainError):
     """A requested domain entity does not exist."""
 
     default_error_code = "RESOURCE_NOT_FOUND"
+
+
+class PermissionDeniedError(AppError):
+    """The actor is identified, but their role may not perform this action."""
+
+    default_error_code = "PERMISSION_DENIED"
 
 
 class ExternalIntegrationError(AppError):

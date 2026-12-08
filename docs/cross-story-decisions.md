@@ -95,7 +95,7 @@ Without `OPENAI_API_KEY`, anything that needs no model keeps working: hard-rule 
 ### D-10. Verdict state that depends on time is computed on read
 *2026-12-04 · US-2.4, US-3.3, US-3.4, US-4.2*
 
-`is_stale` and `review_status` are derived when a match is read, never stored. Every match is `PENDING_REVIEW` until US-4.2. Sign-off will be recorded as a separate append-only determination, and the AI's verdict is never edited.
+`is_stale` and `review_status` are derived when a match is read, never stored. Sign-off (US-4.2, 2026-12-08) is a separate append-only review: the status is the latest review's decision when it signed the current evaluation, and `PENDING_REVIEW` otherwise, so re-evaluation resets it without a write. The AI's verdict is never edited.
 
 **Why:** The record must always show both what the AI said and what a human decided. Computed state cannot drift from the facts it is derived from.
 
@@ -104,7 +104,7 @@ Without `OPENAI_API_KEY`, anything that needs no model keeps working: hard-rule 
 
 A split of `EligibilityService` into a separate decision engine, an input-provenance component and a reasoner Protocol was tried and reverted. Each split is scheduled for the story that first needs it:
 * The decide-without-persisting path: US-3.3 (done 2026-12-07: `MatchEvaluationService`; its batch fan-out joined it with US-3.4).
-* `TrialMatchService` for review reads: US-4.2.
+* `TrialMatchService` for review reads: US-4.2 (2026-12-08: not needed. Reviews got their own `MatchReviewService`; match reads stay in `EligibilityService`, which still has one caller per read).
 * The reasoner Protocol and the PII-scrubbing wrapper: US-5.1.
 
 **Why:** Splitting for a caller that does not exist yet guesses at its needs. The domain guardrail already isolates the rules that matter.

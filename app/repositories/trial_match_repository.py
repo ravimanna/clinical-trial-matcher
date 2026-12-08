@@ -6,9 +6,9 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import Select, select, text
+from sqlalchemy import Select, exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, defer
+from sqlalchemy.orm import contains_eager, defer, selectinload
 
 from app.core.clock import utc_now
 from app.models.study import Study
@@ -56,7 +56,7 @@ def _with_parent_keys(
     """Join the patient and study, loading only the columns the read DTOs need.
 
     Natural keys and title are exposed; the patient's `updated_at` and study's `last_synced_at`
-    feed `is_stale`.
+    feed `is_stale`, and the latest review feeds `review_status` (one query per page).
 
     raiseload=True on every other parent column (clinical JSONB arrays, criteria text) and
     relationship (Study's lazy="selectin" sites) means a page never loads them, and any
@@ -72,6 +72,8 @@ def _with_parent_keys(
             contains_eager(TrialMatch.study)
             .load_only(*_STUDY_KEYS, *(_STUDY_FACTS if with_current_inputs else ()), raiseload=True)
             .raiseload(Study.study_facilities),
+            # Every match DTO reports review_status (US-4.2), derived from the latest review.
+            selectinload(TrialMatch.latest_review),
         )
     )
 
@@ -130,6 +132,22 @@ class TrialMatchRepository:
                 TrialMatch.id == match_id
             )
         )
+
+    async def get_for_review(self, match_id: uuid.UUID) -> TrialMatch | None:
+        """One match's summary and latest review, its row locked until this transaction ends.
+
+        A review checks which evaluation it applies to and then writes; the lock makes a
+        concurrent re-evaluation (an UPDATE of this row) wait until the review is committed.
+        """
+        return await self._session.scalar(
+            _with_parent_keys(select(TrialMatch))
+            .options(*_SUMMARY_ONLY)
+            .where(TrialMatch.id == match_id)
+            .with_for_update(of=TrialMatch)
+        )
+
+    async def exists(self, match_id: uuid.UUID) -> bool:
+        return bool(await self._session.scalar(select(exists().where(TrialMatch.id == match_id))))
 
     async def list_matches(
         self,

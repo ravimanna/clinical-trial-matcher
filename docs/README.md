@@ -6,7 +6,7 @@ Matches patients to recruiting clinical trials and nearby hospital sites, and ma
 
 The system runs only on public **ClinicalTrials.gov v2** data and **synthetic FHIR-aligned patient profiles**. It contains no real patient data (PHI or PII).
 
-> **Status:** Phases 0–3 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. Phase 4 is in progress: CI runs every gate on each push and pull request, and `main` merges only when it passes; clinician sign-off is next. See [Roadmap](#roadmap).
+> **Status:** Phases 0–3 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. Phase 4 is in progress: CI runs every gate on each push and pull request, and `main` merges only when it passes; every AI recommendation now needs a clinician's accept or reject, with a reason. The PII scrubber is next. See [Roadmap](#roadmap).
 
 ---
 
@@ -194,14 +194,9 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | `POST` | `/api/v1/eligibility/patient-searches` | Evaluate one patient's most relevant trials: results ordered by verdict, missing workup and relevance, each with its nearest sites (US-3.4) |
 | `GET` | `/api/v1/eligibility/matches` | Paginated match assessments, filterable by patient, trial and verdict |
 | `GET` | `/api/v1/eligibility/matches/{match_id}` | One assessment for review: criteria, chart and trial facts as evaluated, with integrity and change checks |
+| `POST` | `/api/v1/eligibility/matches/{match_id}/reviews` | A physician or coordinator accepts or rejects the recommendation they saw, with a reason (`X-Actor-ID` required). Refused if re-evaluated since, or when accepting a stale result. Audited as `MATCH_REVIEWED`. |
+| `GET` | `/api/v1/eligibility/matches/{match_id}/reviews` | A match's review history, newest first |
 | `GET` | `/api/v1/audit-logs` | Paginated audit trail, filterable by `entity_type`, `entity_id` and `action`. Each row includes `integrity_verified`. |
-
-### Planned
-
-| Method | Path | Story |
-|---|---|---|
-| `POST` | `/api/v1/eligibility/matches/{match_id}/reviews` | US-4.2: a clinician accepts or rejects an AI recommendation, with a reason |
-| `GET` | `/api/v1/eligibility/matches/{match_id}/reviews` | US-4.2: a result's review history |
 
 ### Conventions
 
@@ -219,12 +214,12 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | **Zero PHI** | Patients must match `SYNTH-PT-*`, and the seed schema uses `extra="forbid"`, so stray identifier fields are rejected. |
 | **PII scrubbing** *(planned, US-5.1)* | SSNs, phone numbers, emails and MRNs are redacted from free text before any LLM call. Lab values such as `eGFR 68.5` are kept. |
 | **No false-positive eligibility** | The verdict cap is code, not prompt: a validator forces any `VIOLATED` clause to `INELIGIBLE`, and any unknown clause or missing item to at most `POTENTIALLY_ELIGIBLE`. The model only says whether the chart shows each criterion; code decides what that means for eligibility. A clause decided without chart evidence becomes unknown, and recorded-fact hard rules always win (US-2.3, US-2.4). |
-| **Mandatory human sign-off** *(planned, US-4.2)* | Every verdict is returned as `PENDING_REVIEW` today. A physician or coordinator will accept or reject each recommendation with a reason, recorded as an append-only review that never edits the AI's verdict and is audited as `MATCH_REVIEWED`. |
+| **Mandatory human sign-off** | Every verdict is `PENDING_REVIEW` until a physician or coordinator accepts or rejects it with a reason, wherever results appear. The review is an append-only record that never edits the AI's verdict, applies only to the evaluation the reviewer saw, and is audited as `MATCH_REVIEWED`; re-evaluation returns the match to pending. |
 | **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and a SHA-256 digest over all of them. The repository has no update or delete methods (a guardrail test checks this), and a database trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`. |
 | **Integrity check** | Read endpoints reload each row from the database and recompute its digest, so a row altered without updating its digest is flagged, and a row with an unrecognised digest scheme fails rather than passes. A row whose content and digest were both rewritten still passes. See [Why this architecture?](#why-this-architecture) for what full tamper-evidence would need. |
 | **Privacy-safe logging** | Logs are single-line JSON with IDs, verdicts and latency only. No payload values are logged. Exceptions are logged by type and stack frames without their messages outside `ENVIRONMENT=local`, and third-party loggers are capped so `DEBUG` never writes the chart sent to OpenAI ([D-8](cross-story-decisions.md#d-8-patient-data-never-leaves-through-logs-errors-or-the-ai-payload)). |
 
-Audit events: `STUDY_INGESTED`, `PATIENT_SEEDED`, `MATCH_EVALUATED`, `COHORT_SCREENING` and `PATIENT_SEARCH` are recorded today. `MATCH_REVIEWED` is planned (US-4.2).
+Audit events: `STUDY_INGESTED`, `PATIENT_SEEDED`, `MATCH_EVALUATED`, `MATCH_REVIEWED`, `COHORT_SCREENING` and `PATIENT_SEARCH`.
 
 The ledger is *inspired by* 21 CFR Part 11 to show the design pattern. This project is a portfolio and reference implementation. It is not a validated system and must not be used for real clinical decisions.
 
@@ -273,7 +268,7 @@ alembic check                 # confirms there is no drift between models and mi
 | 1 | ClinicalTrials.gov v2 client, idempotent ingest, facility MDM, catalog APIs, audit ledger and integrity API | ✅ Done |
 | 2 | Synthetic patient registry, deterministic pre-filter, structured LLM reasoning, eligibility API | ✅ Done |
 | 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening, point-of-care trial search | ✅ Done |
-| 4 | GitHub Actions CI ✅, clinician sign-off, PII scrubber, multi-turn Co-Pilot (LangGraph), MCP tool server | 🔄 In progress |
+| 4 | GitHub Actions CI ✅, clinician sign-off ✅, PII scrubber, multi-turn Co-Pilot (LangGraph), MCP tool server | 🔄 In progress |
 | 5 | Two-pane Streamlit UI, automated clinical evals, Docker and AWS ECS/Fargate deployment, demo video | Planned |
 
 The user stories and acceptance criteria are in [user-stories.md](user-stories.md). Decisions that span several stories and the open questions between them are in [cross-story-decisions.md](cross-story-decisions.md); deferred work closes the user stories. Evidence from live runs of the eligibility model is in [model-evaluations.md](model-evaluations.md).

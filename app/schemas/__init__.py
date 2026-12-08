@@ -32,6 +32,14 @@ from app.schemas.eligibility import (
 )
 from app.schemas.facility import FacilityRead, PaginatedFacilitiesResponse
 from app.schemas.ingestion import NormalizedFacilityLocation, NormalizedStudy
+from app.schemas.match_review import (
+    MatchReviewAuditSnapshot,
+    MatchReviewCreate,
+    MatchReviewInput,
+    MatchReviewRead,
+    PaginatedMatchReviewsResponse,
+    ReviewDecision,
+)
 from app.schemas.pagination import Page
 from app.schemas.study import (
     PaginatedStudiesResponse,
@@ -101,6 +109,12 @@ __all__ = [
     "PatientLabResult",
     "PreFilterExclusionReason",
     "PreFilterResult",
+    "MatchReviewAuditSnapshot",
+    "MatchReviewCreate",
+    "MatchReviewInput",
+    "MatchReviewRead",
+    "PaginatedMatchReviewsResponse",
+    "ReviewDecision",
     "ReviewStatus",
     "StoredEmbedding",
     "StudyDetailRead",
