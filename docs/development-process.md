@@ -24,8 +24,8 @@ story ─► tester: failing tests ─► developer: make them pass ─► pull 
 1. **Refine the story.** Agree the acceptance criteria and the contract (endpoint, request and response, error codes) in [user-stories.md](user-stories.md). Settle any open decisions before the tester starts.
 2. **Tester goes red.** On a new story branch, write the planned acceptance tests and run them. Each must fail for the right reason, such as a missing endpoint rather than a broken fixture. Commit and push.
 3. **Developer goes green.** Work test-first beneath the acceptance tests: one small failing unit or integration test, the least code that passes it, then refactor. Run the verification gates locally before every push.
-4. **Pull request and CI.** Open a pull request into `main`. CI reruns every gate on a clean machine with a fresh database. *(CI: US-4.0.)*
-5. **Review and merge.** The tester checks edge cases the criteria missed and fills in each criterion's *Verified by* citations. A reviewer reads the code. `main` accepts only pull requests that pass CI. *(Branch protection: US-4.0.)*
+4. **Pull request and CI.** Open a pull request into `main`. CI reruns every gate on a clean machine with a fresh database. *(CI: US-4.0, ✅.)*
+5. **Review and merge.** The tester checks edge cases the criteria missed and fills in each criterion's *Verified by* citations. A reviewer reads the code. `main` accepts only pull requests that pass CI. *(Branch protection: US-4.0, ✅: admins included, no force-pushes.)*
 6. **Staging.** Merging builds one Docker image, deploys it to staging with synthetic data, runs the migrations, then runs the smoke tests. Live-model tests run here nightly or on demand. *(US-5.3b.)*
 7. **Production.** The same image that passed staging is promoted unchanged, by a deliberate approval. Rollback means redeploying the previous image, so migrations must be backward-compatible. *(US-5.3b.)*
 
@@ -43,7 +43,7 @@ We do not use Gitflow. Its `develop` and `release/*` branches suit software ship
 | Environment | Proves | Data | Status |
 |---|---|---|---|
 | **Local** | The change works and the tests pass | Disposable `<db>_test` database, faked external APIs | ✅ |
-| **CI** | It works on a clean machine, from migrations alone | Fresh container database, faked external APIs | US-4.0 |
+| **CI** | It works on a clean machine, from migrations alone | Fresh container database, faked external APIs | ✅ (US-4.0) |
 | **Staging** | The built image works as a deployed service | Synthetic data, real OpenAI and ClinicalTrials.gov | US-5.3b |
 | **Production** | It serves users | By design, still synthetic in this project | US-5.3b |
 
@@ -54,7 +54,7 @@ We do not use Gitflow. Its `develop` and `release/*` branches suit software ship
 | **Unit** | One rule in isolation | `evals/test_<module>.py` (pure `app/domain/` modules, clients behind fake transports) | Developer | Every run |
 | **Integration** | Transactions, locks and audit against a real PostgreSQL | `evals/test_<module>.py` (repositories, services) | Developer | Every run |
 | **API** | The whole app in-process: routing, validation, errors | `evals/test_<router>.py` | Developer | Every run |
-| **Acceptance** | One story's criteria, black-box through the API | `evals/acceptance/test_us_<n>_<m>_<slug>.py` | Tester | Every run; in CI once US-4.0 lands |
+| **Acceptance** | One story's criteria, black-box through the API | `evals/acceptance/test_us_<n>_<m>_<slug>.py` | Tester | Every run, including CI |
 | **Guardrails** | Layering, logging rules, docs traceability | `evals/test_architecture_guardrails.py`, `evals/test_user_stories.py` | Developer | Every run |
 | **Live** | Real model behaviour | `evals/test_llm_clinical_reasoner_live.py` | Developer | Opt-in: `pytest -m live` |
 | **Smoke** | A deployed system is up and wired correctly | `smoke/`, outside `evals/`, against `SMOKE_BASE_URL` | Developer | After each deploy (US-5.3b) |

@@ -98,5 +98,6 @@ Before completing any task, execute and verify:
 ## 7. Git Workflow
 - **Never Commit to `main`:** Work on one short-lived branch per story or fix, branched from an up-to-date `main`, and merge through a pull request.
 - **Stage Only Your Own Changes:** Several sessions may share one working tree. Before committing, diff every file you stage and leave out hunks you did not write; stage partial files when needed. Never sweep in other uncommitted work.
+- **Merge Only on Green CI:** A pull request merges into `main` only when CI passes; a story branch may be red while its acceptance tests are being made to pass. Never bypass or disable the required check to merge.
 - **Never Rewrite Pushed History:** No force-push, rebase or amend of commits that are already on the remote. Correct a pushed commit with a new commit.
 - **Commit Messages Explain Why:** A short imperative subject, then the reason for the change and anything a reviewer would otherwise have to rediscover.

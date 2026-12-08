@@ -1,10 +1,12 @@
 # Clinical Trial Eligibility & Site Matching Agent
 
+[![CI](https://github.com/ravimanna/clinical-trial-matcher/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ravimanna/clinical-trial-matcher/actions/workflows/ci.yml)
+
 Matches patients to recruiting clinical trials and nearby hospital sites, and matches trials back to a ranked patient cohort. Every AI recommendation cites the protocol clause it relies on, flags missing pre-screen labs, waits for a human sign-off, and is written to a tamper-evident audit ledger.
 
 The system runs only on public **ClinicalTrials.gov v2** data and **synthetic FHIR-aligned patient profiles**. It contains no real patient data (PHI or PII).
 
-> **Status:** Phases 0–3 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. Phase 4 (the human sign-off workflow) is next. See [Roadmap](#roadmap).
+> **Status:** Phases 0–3 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. Phase 4 is in progress: CI runs every gate on each push and pull request, and `main` merges only when it passes; clinician sign-off is next. See [Roadmap](#roadmap).
 
 ---
 
@@ -257,6 +259,7 @@ alembic check                 # confirms there is no drift between models and mi
 - **Isolated database:** tests run against a disposable `<db>_test` database, which is recreated and migrated once per session. Set `TEST_DATABASE_URL` to override it; names that don't end in `_test` are refused.
 - **Per-test rollback:** each test runs inside an outer transaction that is rolled back afterward.
 - **No live network by default:** ClinicalTrials.gov, the Census and OpenAI are faked at the transport layer with `httpx.MockTransport`, and retry delays are set to zero. Live-model tests are opt-in with `pytest -m live` and need `OPENAI_API_KEY`; their findings are recorded in [model-evaluations.md](model-evaluations.md).
+- **CI:** every push and pull request runs these same gates on a clean machine, migrating an empty database before `alembic check` (`.github/workflows/ci.yml`). `main` accepts only pull requests that pass.
 - **How work flows:** roles (tester, developer, reviewer), the branch-to-production flow, environments and the full map of test suites are in [development-process.md](development-process.md).
 - **Architecture guardrails:** `evals/test_architecture_guardrails.py` checks that imports only point downward (with an AST scan), that every route uses a single DB session, that every model module is registered, that constraint names are deterministic, and that log `extra` keys don't collide with `LogRecord` attributes. Each guardrail has a negative control that proves it can fail. `evals/test_audit_log_repository.py` checks that the audit repository stays append-only.
 
@@ -270,7 +273,7 @@ alembic check                 # confirms there is no drift between models and mi
 | 1 | ClinicalTrials.gov v2 client, idempotent ingest, facility MDM, catalog APIs, audit ledger and integrity API | ✅ Done |
 | 2 | Synthetic patient registry, deterministic pre-filter, structured LLM reasoning, eligibility API | ✅ Done |
 | 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening, point-of-care trial search | ✅ Done |
-| 4 | GitHub Actions CI, clinician sign-off, PII scrubber, multi-turn Co-Pilot (LangGraph), MCP tool server | Planned |
+| 4 | GitHub Actions CI ✅, clinician sign-off, PII scrubber, multi-turn Co-Pilot (LangGraph), MCP tool server | 🔄 In progress |
 | 5 | Two-pane Streamlit UI, automated clinical evals, Docker and AWS ECS/Fargate deployment, demo video | Planned |
 
 The user stories and acceptance criteria are in [user-stories.md](user-stories.md). Decisions that span several stories and the open questions between them are in [cross-story-decisions.md](cross-story-decisions.md); deferred work closes the user stories. Evidence from live runs of the eligibility model is in [model-evaluations.md](model-evaluations.md).
