@@ -22,6 +22,12 @@ from pydantic import (
     model_validator,
 )
 
+from app.schemas.match_review import (
+    MatchReviewRead,
+    ReviewStatus,
+    review_of_evaluation,
+    review_status_of,
+)
 from app.schemas.pagination import Page
 from app.schemas.study import NCT_ID_MAX_LENGTH, NCT_ID_PATTERN
 from app.schemas.synthetic_patient import (
@@ -471,11 +477,6 @@ class EligibilityEvaluation(BaseModel):
     evaluated_criteria_sha256: str | None = None
 
 
-class ReviewStatus(StrEnum):
-    # Only PENDING_REVIEW exists until clinician sign-off (US-4.2) adds the signed outcomes.
-    PENDING_REVIEW = "PENDING_REVIEW"
-
-
 class TrialMatchSummaryRead(BaseModel):
     """List entry. Built from a `TrialMatch` whose patient and study are eagerly loaded.
 
@@ -507,6 +508,10 @@ class TrialMatchSummaryRead(BaseModel):
     patient_updated_at: datetime = Field(
         validation_alias=AliasPath("synthetic_patient", "updated_at"), exclude=True
     )
+    # Input to review_status only: the match's latest review, whichever evaluation it signed.
+    last_review: MatchReviewRead | None = Field(
+        default=None, validation_alias="latest_review", exclude=True
+    )
 
     @computed_field(
         description=(
@@ -519,11 +524,15 @@ class TrialMatchSummaryRead(BaseModel):
         return max(self.study_last_synced_at, self.patient_updated_at) > self.evaluated_at
 
     @computed_field(
-        description="Every verdict is an unreviewed AI recommendation until clinician sign-off."
+        description=(
+            "PENDING_REVIEW until a clinician reviews this evaluation; then ACCEPTED or REJECTED. "
+            "A rejection never changes overall_status: a REJECTED result is not eligible for "
+            "referral, whatever the AI said. Re-evaluation returns the match to PENDING_REVIEW."
+        )
     )
     @property
     def review_status(self) -> ReviewStatus:
-        return ReviewStatus.PENDING_REVIEW
+        return review_status_of(self.last_review, self.evaluated_at)
 
 
 class TrialMatchRead(TrialMatchSummaryRead):
@@ -590,6 +599,16 @@ class TrialMatchDetailRead(TrialMatchRead):
     The base fields come from the ORM row; the resolved ones default empty and are filled in by
     the service (they are not columns).
     """
+
+    @computed_field(
+        description=(
+            "The latest review of this evaluation (who decided what, when and why), or null "
+            "while it is pending. The full history is at `/matches/{match_id}/reviews`."
+        )
+    )
+    @property
+    def latest_review(self) -> MatchReviewRead | None:
+        return review_of_evaluation(self.last_review, self.evaluated_at)
 
     evaluated_patient_chart: PatientClinicalContext | None = Field(
         default=None,

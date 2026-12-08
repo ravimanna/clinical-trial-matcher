@@ -1,5 +1,6 @@
 """Eligibility endpoints: evaluate one pair and list matches (US-2.4), screen the registry for one
-trial (US-3.3), search the catalog for one patient (US-3.4). HTTP transport only."""
+trial (US-3.3), search the catalog for one patient (US-3.4), and clinician sign-off on a match
+(US-4.2). HTTP transport only."""
 
 import uuid
 
@@ -9,6 +10,7 @@ from app.core.dependencies import (
     ClinicalActorContextDep,
     CohortScreeningServiceDep,
     EligibilityServiceDep,
+    MatchReviewServiceDep,
     PatientSearchServiceDep,
 )
 from app.routers.pagination import DEFAULT_LIMIT, LimitQuery, OffsetQuery
@@ -20,6 +22,11 @@ from app.schemas.eligibility import (
     PaginatedTrialMatchesResponse,
     TrialMatchDetailRead,
     TrialMatchRead,
+)
+from app.schemas.match_review import (
+    MatchReviewCreate,
+    MatchReviewRead,
+    PaginatedMatchReviewsResponse,
 )
 from app.schemas.patient_search import PatientSearchRead, PatientSearchRequest
 
@@ -54,7 +61,7 @@ async def evaluate_pair(
         "`max_candidates` candidates are evaluated exactly as `/evaluate` would, current results "
         "are reused, and the rest are counted as not yet evaluated (run again to continue). The "
         "shortlist is ordered by verdict, missing workup, then nearest recruiting site, never by "
-        "model confidence, and every entry is an unreviewed recommendation. Audited once for "
+        "model confidence, and every entry carries its review status (US-4.2). Audited once for "
         "the run and once per stored evaluation. `X-Actor-ID` is required."
     ),
 )
@@ -75,8 +82,8 @@ async def screen_cohort(
         "`max_trials` of the most relevant candidates are evaluated exactly as `/evaluate` would, "
         "current results are reused, and the rest are counted as not yet evaluated (search again "
         "to continue). Results are ordered by verdict, missing workup, then relevance, never by "
-        "model confidence; each shows its nearest recruiting sites, and every entry is an "
-        "unreviewed recommendation. Ineligible verdicts are counted here and listed by "
+        "model confidence; each shows its nearest recruiting sites and its review status "
+        "(US-4.2). Ineligible verdicts are counted here and listed by "
         "`/matches`. Audited once for the search and once per stored evaluation. `X-Actor-ID` "
         "is required."
     ),
@@ -118,3 +125,39 @@ async def list_matches(
 )
 async def get_match(match_id: uuid.UUID, service: EligibilityServiceDep) -> TrialMatchDetailRead:
     return await service.get_match(match_id)
+
+
+@router.post(
+    "/matches/{match_id}/reviews",
+    response_model=MatchReviewRead,
+    status_code=201,
+    description=(
+        "Accept or reject the AI recommendation, with a reason. Applies to the evaluation the "
+        "reviewer saw (`evaluated_at`): refused if the match was re-evaluated since, and an "
+        "acceptance is refused while the result is stale. A rejection never changes the AI's "
+        "verdict; the match shows `review_status` REJECTED instead. Reviews are only ever added, "
+        "and each is audited as `MATCH_REVIEWED`. `X-Actor-ID` is required, and only the "
+        "PHYSICIAN and COORDINATOR roles may review."
+    ),
+)
+async def review_match(
+    match_id: uuid.UUID,
+    request: MatchReviewCreate,
+    service: MatchReviewServiceDep,
+    actor: ClinicalActorContextDep,
+) -> MatchReviewRead:
+    return await service.review_match(match_id, request, actor)
+
+
+@router.get(
+    "/matches/{match_id}/reviews",
+    response_model=PaginatedMatchReviewsResponse,
+    description="Every review of the match, newest first, including those of earlier evaluations.",
+)
+async def list_match_reviews(
+    match_id: uuid.UUID,
+    service: MatchReviewServiceDep,
+    limit: LimitQuery = DEFAULT_LIMIT,
+    offset: OffsetQuery = 0,
+) -> PaginatedMatchReviewsResponse:
+    return await service.list_reviews(match_id, limit=limit, offset=offset)

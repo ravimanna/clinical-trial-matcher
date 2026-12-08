@@ -13,6 +13,7 @@ from app.core.exceptions import (
     AppError,
     DomainError,
     ExternalIntegrationError,
+    PermissionDeniedError,
     ResourceNotFoundError,
 )
 from app.core.logging import request_id_ctx
@@ -52,6 +53,7 @@ def _problem_response(
 # ResourceNotFoundError keeps its own 404 even though it subclasses DomainError.
 _APP_ERROR_RESPONSES: tuple[tuple[type[AppError], int, int, str], ...] = (
     (ResourceNotFoundError, 404, logging.INFO, "request.not_found"),
+    (PermissionDeniedError, 403, logging.WARNING, "request.refused"),
     (ExternalIntegrationError, 502, logging.ERROR, "request.upstream_failed"),
     (DomainError, 400, logging.WARNING, "request.rejected"),
 )

@@ -8,6 +8,7 @@ this package MUST be imported here, otherwise autogenerate silently omits its ta
 
 from app.models.audit_log import AuditLog
 from app.models.facility import Facility
+from app.models.match_review import MatchReview
 from app.models.study import Study
 from app.models.study_criteria_embedding import StudyCriteriaEmbedding
 from app.models.study_facility import StudyFacility
@@ -18,6 +19,7 @@ from app.models.zip_centroid import ZipCentroid
 __all__ = [
     "AuditLog",
     "Facility",
+    "MatchReview",
     "Study",
     "StudyCriteriaEmbedding",
     "StudyFacility",

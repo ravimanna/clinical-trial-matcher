@@ -2,7 +2,7 @@
 
 Only the hard rules (US-2.2) exclude a patient before evaluation. Ranking chooses who is
 evaluated first and distance orders the shortlist; neither ever removes a candidate. Every
-shortlisted verdict is an unreviewed recommendation pending clinician sign-off (US-4.2).
+shortlisted verdict is an AI recommendation carrying its clinician review status (US-4.2).
 """
 
 import uuid
@@ -133,7 +133,10 @@ class ShortlistEntry(BaseModel):
     evaluated_at: datetime
     is_stale: bool
     review_status: ReviewStatus = Field(
-        description="Every verdict is an unreviewed AI recommendation until clinician sign-off."
+        description=(
+            "PENDING_REVIEW until a clinician reviews this evaluation, then ACCEPTED or REJECTED. "
+            "A reused result keeps its review; a REJECTED one is not eligible for referral."
+        )
     )
     source: CandidateSource
     nearest_site: StudySiteRead | None = Field(

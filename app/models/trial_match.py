@@ -2,16 +2,37 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import DateTime, Double, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    DateTime,
+    Double,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    and_,
+    func,
+    select,
+)
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, aliased, mapped_column, relationship
 
 from app.core.clock import utc_now
 from app.core.database import Base
+from app.models.match_review import MatchReview
 
 if TYPE_CHECKING:
     from app.models.study import Study
     from app.models.synthetic_patient import SyntheticPatient
+
+# Each match's reviews ranked newest first. "Latest review" is a row-limited relationship over
+# this window (SQLAlchemy's documented pattern), so it eager-loads in one query per page.
+_ranked_reviews = select(
+    MatchReview,
+    func.row_number()
+    .over(partition_by=MatchReview.trial_match_id, order_by=MatchReview.sequence.desc())
+    .label("review_rank"),
+).subquery()
+_LatestReview = aliased(MatchReview, _ranked_reviews)
 
 
 class TrialMatch(Base):
@@ -90,3 +111,14 @@ class TrialMatch(Base):
     # lazy="raise": every query must name its loads, so an accidental N+1 fails fast.
     synthetic_patient: Mapped["SyntheticPatient"] = relationship(lazy="raise")
     study: Mapped["Study"] = relationship(lazy="raise")
+    # The latest review, whichever evaluation it signed (US-4.2); whether it applies to the
+    # current one is decided on read. Read-only: reviews are written through MatchReview.
+    latest_review: Mapped[MatchReview | None] = relationship(
+        _LatestReview,
+        primaryjoin=lambda: and_(
+            _LatestReview.trial_match_id == TrialMatch.id, _ranked_reviews.c.review_rank == 1
+        ),
+        uselist=False,
+        viewonly=True,
+        lazy="raise",
+    )

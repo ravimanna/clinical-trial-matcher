@@ -2,7 +2,7 @@
 
 Only the hard rules (US-2.2) exclude a trial before evaluation. Relevance (US-3.1) chooses which
 trials are evaluated first and breaks ties in the result order; it never removes a trial. Every
-result is an unreviewed recommendation pending clinician sign-off (US-4.2).
+result is an AI recommendation carrying its clinician review status (US-4.2).
 """
 
 import uuid
@@ -77,7 +77,10 @@ class PatientSearchResult(BaseModel):
     evaluated_at: datetime
     is_stale: bool
     review_status: ReviewStatus = Field(
-        description="Every verdict is an unreviewed AI recommendation until clinician sign-off."
+        description=(
+            "PENDING_REVIEW until a clinician reviews this evaluation, then ACCEPTED or REJECTED. "
+            "A reused result keeps its review; a REJECTED one is not eligible for referral."
+        )
     )
     source: CandidateSource
     relevance_rank: int = Field(

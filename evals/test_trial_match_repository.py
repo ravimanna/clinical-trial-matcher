@@ -1,5 +1,6 @@
 """TrialMatchRepository (US-2.4) against real Postgres, inside the per-test transaction."""
 
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,13 +11,19 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Study, SyntheticPatient, TrialMatch
-from app.repositories import StudyRepository, SyntheticPatientRepository, TrialMatchRepository
-from app.schemas import EligibilityStatus, TrialMatchUpsertInput
+from app.repositories import (
+    MatchReviewRepository,
+    StudyRepository,
+    SyntheticPatientRepository,
+    TrialMatchRepository,
+)
+from app.schemas import EligibilityStatus, MatchReviewInput, ReviewDecision, TrialMatchUpsertInput
 from evals.helpers import (
     ALL_COMERS_STUDY_NCT_ID,
     FEMALE_STUDY_NCT_ID,
     count_rows,
     seed_eligibility_fixtures,
+    stepping_clock,
 )
 
 
@@ -245,3 +252,72 @@ async def test_lock_patient_for_search_holds_a_transaction_scoped_lock(
         {"patient_id": str(patient.id)},
     )
     assert held == 1
+
+
+# --- latest_review (US-4.2) -------------------------------------------------------------------
+
+
+async def test_every_match_read_loads_its_latest_review(db_session: AsyncSession) -> None:
+    # review_status is derived from it on every surface; lazy="raise" would fail the read.
+    await _seed_three_matches(db_session)
+    match, _ = await _upsert(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+    reviews = MatchReviewRepository(db_session, clock=stepping_clock(datetime.now(UTC)))
+    for decision in (ReviewDecision.REJECTED, ReviewDecision.ACCEPTED):
+        await reviews.add_review(
+            MatchReviewInput(
+                trial_match_id=match.id,
+                decision=decision,
+                reason="Checked.",
+                reviewer_id="dr-synthetic",
+                reviewer_role="PHYSICIAN",
+                evaluated_at=match.evaluated_at,
+                evaluated_audit_entry_id=None,
+            )
+        )
+    await db_session.commit()
+    db_session.expunge_all()  # a fresh identity map: only the queries' own eager loads count
+    repository = TrialMatchRepository(db_session)
+    study_id, patient_id = match.study_id, match.synthetic_patient_id
+
+    detail = await repository.get_detail(match.id)
+    listed, _ = await repository.list_matches(limit=20, offset=0)
+    for_study = await repository.list_for_study(study_id)
+    for_patient = await repository.list_for_patient(patient_id)
+
+    assert detail is not None and detail.latest_review is not None
+    assert detail.latest_review.decision == "ACCEPTED"
+    reviewed = {m.id: m.latest_review for m in [*listed, *for_study, *for_patient]}
+    assert {mid: r.decision if r else None for mid, r in reviewed.items()} == {
+        m.id: ("ACCEPTED" if m.id == match.id else None) for m in listed
+    }
+
+
+async def test_get_for_review_locks_the_match_row(db_session: AsyncSession) -> None:
+    # A review checks the evaluation it applies to, then writes: a concurrent re-evaluation must
+    # wait, or the review could sign a verdict the match no longer holds.
+    await seed_eligibility_fixtures(db_session)
+    match, _ = await _upsert(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+    await db_session.commit()
+
+    locked = await TrialMatchRepository(db_session).get_for_review(match.id)
+
+    assert locked is match
+    assert match.latest_review is None
+    held = await db_session.scalar(
+        text(
+            "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+            "WHERE c.relname = 'trial_matches' AND l.mode = 'RowShareLock' "
+            "AND l.pid = pg_backend_pid()"
+        )
+    )
+    assert held == 1
+
+
+async def test_review_lookups_report_unknown_matches(db_session: AsyncSession) -> None:
+    await seed_eligibility_fixtures(db_session)
+    match, _ = await _upsert(db_session, "SYNTH-PT-001", FEMALE_STUDY_NCT_ID)
+    repository = TrialMatchRepository(db_session)
+    unknown = uuid.uuid4()
+
+    assert await repository.get_for_review(unknown) is None
+    assert (await repository.exists(match.id), await repository.exists(unknown)) == (True, False)

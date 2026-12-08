@@ -31,6 +31,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import get_db_session
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.facility_repository import FacilityRepository
+from app.repositories.match_review_repository import MatchReviewRepository
 from app.repositories.study_criteria_embedding_repository import StudyCriteriaEmbeddingRepository
 from app.repositories.study_repository import StudyRepository
 from app.repositories.synthetic_patient_repository import SyntheticPatientRepository
@@ -42,6 +43,7 @@ from app.services.candidate_trial_service import CandidateTrialService
 from app.services.cohort_screening_service import CohortScreeningService
 from app.services.eligibility_service import EligibilityService
 from app.services.facility_service import FacilityService
+from app.services.match_review_service import MatchReviewService
 from app.services.patient_search_service import PatientSearchService
 from app.services.reference_data_service import ReferenceDataService
 from app.services.study_service import StudyService
@@ -109,6 +111,10 @@ def _get_facility_repository(session: DbSessionDep) -> FacilityRepository:
 
 def _get_audit_log_repository(session: DbSessionDep) -> AuditLogRepository:
     return AuditLogRepository(session)
+
+
+def _get_match_review_repository(session: DbSessionDep) -> MatchReviewRepository:
+    return MatchReviewRepository(session)
 
 
 def _get_synthetic_patient_repository(session: DbSessionDep) -> SyntheticPatientRepository:
@@ -183,6 +189,16 @@ def get_eligibility_service(
         audit_log_repository,
         reasoner,
     )
+
+
+def get_match_review_service(
+    match_review_repository: Annotated[
+        MatchReviewRepository, Depends(_get_match_review_repository)
+    ],
+    trial_match_repository: Annotated[TrialMatchRepository, Depends(_get_trial_match_repository)],
+    audit_log_repository: Annotated[AuditLogRepository, Depends(_get_audit_log_repository)],
+) -> MatchReviewService:
+    return MatchReviewService(match_review_repository, trial_match_repository, audit_log_repository)
 
 
 def get_cohort_screening_service(
@@ -277,6 +293,7 @@ SyntheticPatientServiceDep = Annotated[
     SyntheticPatientService, Depends(get_synthetic_patient_service)
 ]
 EligibilityServiceDep = Annotated[EligibilityService, Depends(get_eligibility_service)]
+MatchReviewServiceDep = Annotated[MatchReviewService, Depends(get_match_review_service)]
 CohortScreeningServiceDep = Annotated[CohortScreeningService, Depends(get_cohort_screening_service)]
 PatientSearchServiceDep = Annotated[PatientSearchService, Depends(get_patient_search_service)]
 CandidateTrialServiceDep = Annotated[CandidateTrialService, Depends(get_candidate_trial_service)]

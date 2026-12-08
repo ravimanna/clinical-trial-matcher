@@ -258,6 +258,8 @@ def test_defined_test_names_include_sync_and_async_tests(tmp_path: Path) -> None
 
 def test_acceptance_modules_name_an_existing_story() -> None:
     known = story_ids(USER_STORIES.read_text(encoding="utf-8"))
+    # Guards the check against passing vacuously if the folder or the module glob moves.
+    assert list(ACCEPTANCE_DIR.glob("test_*.py"))
     assert find_misnamed_acceptance_modules(ACCEPTANCE_DIR, known) == []
 
 

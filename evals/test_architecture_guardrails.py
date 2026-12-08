@@ -19,7 +19,8 @@
    keys cannot be checked. Event names are `noun.past_verb`.
 7. Audited writes — trial matches reference the patient chart and trial version they used by
    their PATIENT_SEEDED / STUDY_INGESTED audit entries (US-2.4). A write that skipped the audit
-   would leave no version to reference, so only the audited services may write them.
+   would leave no version to reference, so only the audited services may write them. Clinician
+   reviews (US-4.2) likewise go only through the service that audits each one.
 """
 
 import ast
@@ -46,6 +47,7 @@ from app.core.exceptions import (
     AppError,
     DomainError,
     ExternalIntegrationError,
+    PermissionDeniedError,
     ResourceNotFoundError,
 )
 from app.main import create_app
@@ -214,7 +216,14 @@ def test_naming_convention_renders_deterministic_constraint_names() -> None:
 def test_upstream_failures_are_not_business_rule_failures() -> None:
     assert not issubclass(ExternalIntegrationError, DomainError)
     assert issubclass(ResourceNotFoundError, DomainError)
-    for error_type in (DomainError, ResourceNotFoundError, ExternalIntegrationError):
+    # A refused role is neither a business-rule failure nor an upstream one.
+    assert not issubclass(PermissionDeniedError, DomainError | ExternalIntegrationError)
+    for error_type in (
+        DomainError,
+        ResourceNotFoundError,
+        PermissionDeniedError,
+        ExternalIntegrationError,
+    ):
         assert issubclass(error_type, AppError)
 
 
@@ -483,6 +492,11 @@ AUDITED_WRITES: dict[str, tuple[Path, Path]] = {
         Path("app/services/study_service.py"),
         Path("app/repositories/study_repository.py"),
     ),
+    # A clinician review is audited as MATCH_REVIEWED in the same transaction (US-4.2).
+    "add_review": (
+        Path("app/services/match_review_service.py"),
+        Path("app/repositories/match_review_repository.py"),
+    ),
 }
 
 
@@ -500,12 +514,13 @@ def find_unaudited_writes(app_root: Path) -> list[str]:
     return hits
 
 
-def test_only_the_audited_services_write_charts_and_studies() -> None:
+def test_only_the_audited_services_write_charts_studies_and_reviews() -> None:
     hits = find_unaudited_writes(PROJECT_ROOT / "app")
 
     assert not hits, (
-        "Write charts through SyntheticPatientService.seed() and studies through "
-        f"StudyService.ingest_studies(), so each version is audited: {hits}"
+        "Write charts through SyntheticPatientService.seed(), studies through "
+        "StudyService.ingest_studies() and reviews through MatchReviewService.review_match(), "
+        f"so each is audited: {hits}"
     )
 
 

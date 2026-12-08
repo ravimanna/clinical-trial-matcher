@@ -7,7 +7,12 @@ import pytest
 from fastapi import FastAPI
 
 from app.core.config import get_settings
-from app.core.exceptions import DomainError, ExternalIntegrationError, ResourceNotFoundError
+from app.core.exceptions import (
+    DomainError,
+    ExternalIntegrationError,
+    PermissionDeniedError,
+    ResourceNotFoundError,
+)
 from app.core.middleware import REQUEST_ID_HEADER
 from evals.helpers import ApiClientFactory, assert_problem
 
@@ -24,6 +29,10 @@ def _add_failure_routes(app: FastAPI) -> None:
     @app.get("/_test/domain")
     async def domain() -> None:
         raise DomainError("Patient profile is incomplete.")
+
+    @app.get("/_test/forbidden")
+    async def forbidden() -> None:
+        raise PermissionDeniedError("Only clinicians may review.", "REVIEWER_ROLE_NOT_PERMITTED")
 
     @app.get("/_test/boom")
     async def boom() -> None:
@@ -42,6 +51,7 @@ async def client(app_client: ApiClientFactory) -> AsyncIterator[httpx.AsyncClien
         ("/_test/not-found", 404, "RESOURCE_NOT_FOUND"),
         ("/_test/upstream", 502, "REGISTRY_TIMEOUT"),
         ("/_test/domain", 400, "DOMAIN_ERROR"),
+        ("/_test/forbidden", 403, "REVIEWER_ROLE_NOT_PERMITTED"),
         ("/_test/boom", 500, "INTERNAL_SERVER_ERROR"),
         ("/does-not-exist", 404, "HTTP_404"),
     ],
