@@ -12,7 +12,7 @@ Parts of the flow are not built yet. They are marked with the story that adds th
 | **Developer** (a person or a Claude session) | The code, plus its unit and integration tests | Edit the tester's tests. If one looks wrong, they raise it and agree the fix |
 | **Reviewer** | The merge decision | Approve code they have not read |
 
-In a team of one, the same person plays tester and reviewer, and a Claude session plays developer. The split still pays off: a tester writing from the story catches what a developer writing from the code misses.
+In a team of one, the same person plays tester and reviewer, with a Claude tester session drafting tests for them to approve, and a Claude developer session plays developer (see [Two Claude sessions](#two-claude-sessions-tester-and-developer)). The split still pays off: a tester writing from the story catches what a developer writing from the code misses.
 
 ## The flow
 
@@ -28,6 +28,28 @@ story ─► tester: failing tests ─► developer: make them pass ─► pull 
 5. **Review and merge.** The tester checks edge cases the criteria missed and fills in each criterion's *Verified by* citations. A reviewer reads the code. `main` accepts only pull requests that pass CI. *(Branch protection: US-4.0, ✅: admins included, no force-pushes.)*
 6. **Staging.** Merging builds one Docker image, deploys it to staging with synthetic data, runs the migrations, then runs the smoke tests. Live-model tests run here nightly or on demand. *(US-5.3b.)*
 7. **Production.** The same image that passed staging is promoted unchanged, by a deliberate approval. Rollback means redeploying the previous image, so migrations must be backward-compatible. *(US-5.3b.)*
+
+## Two Claude sessions: tester and developer
+
+On one machine, the tester and developer roles each get their own git worktree and Claude session. Each session's rules live in untracked local files, so each binds only its own role:
+
+| | Developer | Tester |
+|---|---|---|
+| Folder | `clinical-trial-matcher/` (the main checkout) | `clinical-trial-matcher-tester/` (`git worktree add --detach ../clinical-trial-matcher-tester origin/main`) |
+| `.claude/settings.local.json` | denies edits under `evals/acceptance/` | denies reading and editing `app/`, so tests come from the story, not the code |
+| `CLAUDE.local.md` | "You are the developer session …" | "You are the tester session …" |
+| `.env` | `DATABASE_URL=…/app_db`, so tests use `app_db_test` | `DATABASE_URL=…/app_db_tester`, so tests use `app_db_tester_test` and both suites can run at once |
+| Branch | `us-<n>.<m>-<slug>`, started from the tester's branch | `us-<n>.<m>-tests`, started from `origin/main` |
+
+Git won't check out one branch in two worktrees, hence the two branches. A story runs like this:
+
+1. **Tester session:** in a second VS Code window (`code ../clinical-trial-matcher-tester`), Claude drafts `evals/acceptance/test_us_<n>_<m>_<slug>.py` from the story. You review every test against its criterion; the tests are yours once you approve them.
+2. **Red:** `uv run pytest evals/acceptance -v`. Each test fails for the right reason. Commit and push `us-<n>.<m>-tests`; CI goes red, which is allowed on a story branch.
+3. **Developer session:** in this window, `git fetch && git switch -c us-<n>.<m>-<slug> origin/us-<n>.<m>-tests`, then implement test-first until the acceptance tests pass.
+4. **If a test is wrong:** the developer says so. The tester fixes it and pushes; the developer runs `git merge origin/us-<n>.<m>-tests`. Never fix it from the developer side.
+5. **Merge:** the developer opens the pull request from `us-<n>.<m>-<slug>`; CI goes green; you merge.
+
+**Limitation:** the rules stop Claude's file tools, not shell commands (`cat app/…`, `sed -i`). Each session's `CLAUDE.local.md` forbids those too. Review is the backstop: a developer pull request that changes `evals/acceptance/` shows it in the diff.
 
 ## Branching: GitHub flow
 

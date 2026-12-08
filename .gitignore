@@ -23,3 +23,7 @@ htmlcov/
 # Logs & OS
 *.log
 .DS_Store
+
+# Per-session Claude Code role settings (docs/development-process.md)
+.claude/settings.local.json
+CLAUDE.local.md
