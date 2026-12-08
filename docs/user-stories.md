@@ -542,7 +542,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 *Order (2026-12-08): US-4.0 → US-4.2 → US-5.1 → US-4.1 → US-4.3. Story IDs are identifiers, not positions: they are never renumbered, so existing references keep pointing at the right story. US-4.0 was split out of US-5.3a and US-5.1 moved up from Phase 5.*
 
 * **US-4.0: Every Change Is Checked on a Clean Machine Before It Merges**
-  * **Status:** Planned · **Enabler** · split out of US-5.3a (2026-12-08)
+  * **Status:** Implemented · **Enabler** · split out of US-5.3a (2026-12-08)
   * **As a** Platform Engineer,
   * **I want** every pushed change checked automatically on a clean machine, and `main` to accept only changes that pass,
   * **So that** a story is done when its tests pass anywhere, not only on the machine of whoever ran them last, and a tester's acceptance tests act as a gate rather than advice.
@@ -551,7 +551,17 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Given** a pull request whose checks fail, **then** it cannot be merged into `main`; a story branch may stay failing while its acceptance tests are still being made to pass.
     * **[Safety]** The checks build the database from migrations alone, so a model change without a migration, or a test that only passes against leftover local data, fails.
     * Tests that call real external APIs never run on a push; they stay opt-in.
-  * **Implementation & Guardrails (planned):** `.github/workflows/ci.yml` (PostgreSQL + `pgvector` service container, `uv` from `uv.lock`, the `CLAUDE.md` §6 gates) and branch protection on `main` requiring it.
+  * **Implementation & Guardrails:**
+    * **Workflow.** `.github/workflows/ci.yml` runs on every push (unfiltered) and pull request: `uv sync --locked`, `ruff check`, `ruff format --check`, `pyright`, then `alembic upgrade head` on an empty `pgvector/pgvector:pg16` service database followed by `alembic check`, then the full `pytest` suite against its own `_test` database. Live tests stay excluded by the pytest `addopts`, and the workflow holds no secrets. *Verified by* `test_ci_runs_on_every_push_and_pull_request`, `test_ci_runs_every_verification_gate`, `test_ci_never_opts_into_live_tests`, `test_ci_database_image_matches_local_compose` (all seen to fail before the workflow existed), with negative controls `test_ci_trigger_guardrail_flags_filtered_or_missing_events`, `test_ci_gate_guardrail_flags_a_missing_gate`, `test_ci_live_guardrail_flags_opting_in`, `test_ci_image_guardrail_flags_a_mismatch` (`evals/test_deployment_guardrails.py`).
+    * **The gate.** Branch protection on `main` requires the `checks` job, requires a pull request (no approvals: GitHub does not let an author approve their own), applies to administrators, and forbids force-pushes and deletion. Shown on 2026-12-08 with a throwaway pull request (#6): a deliberately failing test turned CI red (1 failed, 779 passed) and GitHub reported the merge as blocked.
+    * **Accepted limitations.**
+      * Branch protection is repository configuration, not code: no test in the suite can see it. It was verified once by the throwaway pull request above.
+      * Pushes to a branch with an open pull request run CI twice, once per event; free minutes on a public repository make this cheaper than the complexity of de-duplicating.
+  * **Decisions** (2026-12-08):
+    * The repository was made public so the free plan can enforce branch protection. The history was scanned first: no committed `.env`, keys or tokens, and no emails in tracked files. Commit author emails are visible; history is not rewritten.
+    * CI runs Python 3.11, the `requires-python` floor and pyright's target; local development runs 3.12, so between them both versions are exercised.
+    * The workflow is checked as plain text, like `docker-compose.yml`, so no YAML parser is added as a dependency.
+    * Actions are pinned to release tags; `astral-sh/setup-uv` publishes no moving major tag, so it is pinned to an exact version.
 
 * **US-4.2: Clinician Sign-Off on Every AI Recommendation**
   * **Status:** Planned · **Depends on:** US-2.4, US-4.0

@@ -1,0 +1,66 @@
+# US-4.0: every push and pull request runs the CLAUDE.md §6 verification gates on a clean
+# machine, against a database built from migrations alone. Branch protection on `main`
+# requires the `checks` job, so a red pull request cannot merge.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Must match docker-compose.yml (evals/test_deployment_guardrails.py).
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: app_db
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_throwaway_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d app_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ENVIRONMENT: test
+      DATABASE_URL: postgresql+asyncpg://postgres:ci_throwaway_password@localhost:5432/app_db
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci_throwaway_password@localhost:5432/app_db_test
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # The requires-python floor and pyright's target; local development runs 3.12.
+          python-version: "3.11"
+
+      - name: Install locked dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format
+        run: uv run ruff format --check .
+
+      - name: Types
+        run: uv run pyright
+
+      - name: Migrate an empty database, then check for model drift
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+
+      - name: Tests
+        run: uv run pytest
