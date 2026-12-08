@@ -257,6 +257,7 @@ alembic check                 # confirms there is no drift between models and mi
 - **Isolated database:** tests run against a disposable `<db>_test` database, which is recreated and migrated once per session. Set `TEST_DATABASE_URL` to override it; names that don't end in `_test` are refused.
 - **Per-test rollback:** each test runs inside an outer transaction that is rolled back afterward.
 - **No live network by default:** ClinicalTrials.gov, the Census and OpenAI are faked at the transport layer with `httpx.MockTransport`, and retry delays are set to zero. Live-model tests are opt-in with `pytest -m live` and need `OPENAI_API_KEY`; their findings are recorded in [model-evaluations.md](model-evaluations.md).
+- **How work flows:** roles (tester, developer, reviewer), the branch-to-production flow, environments and the full map of test suites are in [development-process.md](development-process.md).
 - **Architecture guardrails:** `evals/test_architecture_guardrails.py` checks that imports only point downward (with an AST scan), that every route uses a single DB session, that every model module is registered, that constraint names are deterministic, and that log `extra` keys don't collide with `LogRecord` attributes. Each guardrail has a negative control that proves it can fail. `evals/test_audit_log_repository.py` checks that the audit repository stays append-only.
 
 ---
@@ -293,7 +294,7 @@ clinical-trial-matcher/
 │   ├── agents/               # LangGraph (Phase 4)
 │   ├── routers/              # Thin APIRouters
 │   └── data/                 # Synthetic scenario fixtures
-├── docs/                     # README, architecture diagram, user stories, cross-story decisions, code tour
+├── docs/                     # README, architecture diagram, user stories, cross-story decisions, code tour, development process
 ├── evals/                    # Test suite
 ├── ui/                       # Streamlit reviewer UI (Phase 5)
 ├── docker-compose.yml
