@@ -19,6 +19,7 @@ MODEL_EVALUATIONS = PROJECT_ROOT / "docs" / "model-evaluations.md"
 # Docs whose paths and story references must exist (the stories themselves are checked above).
 SUPPORTING_DOCS = (CROSS_STORY_DECISIONS, CODE_TOUR, MODEL_EVALUATIONS)
 EVALS_DIR = PROJECT_ROOT / "evals"
+ACCEPTANCE_DIR = EVALS_DIR / "acceptance"
 
 _VERIFIED_BY_MARKER = "*Verified by*"
 _CITED_TEST = re.compile(r"`(test_\w+)`")
@@ -32,6 +33,8 @@ _STORY_REFERENCE = re.compile(r"\bUS-\d+\.\d+[a-z]?\b")
 # A code-tour stop: **[label](../path.py)** · `Symbol`, `Class.method`
 _TOUR_STOP = re.compile(r"^\*\*\[[^\]]+\]\(\.\./([\w./-]+\.py)\)\*\*(?: · (.+))?$", re.MULTILINE)
 _TOUR_SYMBOL = re.compile(r"`([A-Za-z_][\w.]*)`")
+# One acceptance module per story: test_us_<n>_<m>[a-z]_<slug>.py names US-<n>.<m>[a-z].
+_ACCEPTANCE_MODULE = re.compile(r"^test_us_(\d+)_(\d+[a-z]?)_\w+\.py$")
 
 
 def cited_test_names(document: str) -> list[str]:
@@ -49,7 +52,7 @@ def cited_test_names(document: str) -> list[str]:
 
 def defined_test_names(evals_dir: Path) -> set[str]:
     names: set[str] = set()
-    for path in evals_dir.glob("test_*.py"):
+    for path in evals_dir.rglob("test_*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith(
                 "test_"
@@ -125,6 +128,16 @@ def find_missing_tour_symbols(document: str, root: Path) -> list[str]:
         if not all(part in names for part in symbol.split(".")):
             missing.append(f"{path}: {symbol}")
     return missing
+
+
+def find_misnamed_acceptance_modules(acceptance_dir: Path, known: set[str]) -> list[str]:
+    """Acceptance test modules not named `test_us_<n>_<m>_<slug>.py` for a defined story."""
+    misnamed: list[str] = []
+    for path in sorted(acceptance_dir.glob("test_*.py")):
+        match = _ACCEPTANCE_MODULE.match(path.name)
+        if not match or f"US-{match.group(1)}.{match.group(2)}" not in known:
+            misnamed.append(path.name)
+    return misnamed
 
 
 def test_every_verified_by_citation_names_an_existing_test() -> None:
@@ -241,3 +254,28 @@ def test_defined_test_names_include_sync_and_async_tests(tmp_path: Path) -> None
     )
     (tmp_path / "helpers.py").write_text("def test_not_in_a_test_module():\n    pass\n")
     assert defined_test_names(tmp_path) == {"test_sync", "test_async"}
+
+
+def test_acceptance_modules_name_an_existing_story() -> None:
+    known = story_ids(USER_STORIES.read_text(encoding="utf-8"))
+    assert find_misnamed_acceptance_modules(ACCEPTANCE_DIR, known) == []
+
+
+def test_acceptance_module_guardrail_flags_bad_names(tmp_path: Path) -> None:
+    for name in ("test_us_4_2_sign_off.py", "test_us_5_3a_evals.py", "test_us_9_9_x.py"):
+        (tmp_path / name).touch()
+    (tmp_path / "test_sign_off.py").touch()
+    (tmp_path / "helpers.py").touch()
+    assert find_misnamed_acceptance_modules(tmp_path, {"US-4.2", "US-5.3a"}) == [
+        "test_sign_off.py",
+        "test_us_9_9_x.py",
+    ]
+
+
+def test_defined_test_names_include_tests_in_subfolders(tmp_path: Path) -> None:
+    # Acceptance tests live in evals/acceptance/; their citations must not read as orphaned.
+    (tmp_path / "acceptance").mkdir()
+    (tmp_path / "acceptance" / "test_us_9_9_sample.py").write_text(
+        "def test_in_subfolder():\n    pass\n"
+    )
+    assert defined_test_names(tmp_path) == {"test_in_subfolder"}
