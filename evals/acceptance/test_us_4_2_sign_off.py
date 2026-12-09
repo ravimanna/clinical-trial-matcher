@@ -1,21 +1,8 @@
 """US-4.2 Clinician Sign-Off on Every AI Recommendation: acceptance tests (black-box, HTTP only).
 
-Contract (docs/user-stories.md, US-4.2, and the tester's agreed reading of what it leaves open):
-- `POST /api/v1/eligibility/matches/{match_id}/reviews` with `decision` (`ACCEPTED`/`REJECTED`),
-  `reason` and the `evaluated_at` the reviewer saw → `201` with the review
-  (`id`, `match_id`, `decision`, `reason`, `reviewer_id`, `reviewer_role`, `reviewed_at`,
-  `evaluated_at`). `X-Actor-ID` is required; only `PHYSICIAN` and `COORDINATOR` may review.
-- `GET .../reviews` returns the history as the standard page envelope, newest first.
-- Every match surface reports `review_status`; the match detail also carries `latest_review`
-  (the review object above, or null while pending). A rejection is signalled by `review_status`
-  alone: the AI's `overall_status` is never changed.
-- Errors: unknown match `404`; missing actor or a missing/blank reason `422`; non-clinical role
-  `403 REVIEWER_ROLE_NOT_PERMITTED`; superseded evaluation `400 MATCH_RE_EVALUATED_SINCE_REVIEW`;
-  accepting a stale match `400 MATCH_STALE`. Audited as `MATCH_REVIEWED`.
-
-Every test names the acceptance criterion it traces to. All are red until US-4.2 is built, except
-`test_unreviewed_match_is_pending_review_on_every_surface`, a regression guard that is green today
-because every surface already reports pending (D-10).
+Every test names the acceptance criterion it traces to. The criteria, the contract and the
+tester's readings of what they leave open are in docs/user-stories.md, US-4.2: see its
+Acceptance tests block.
 """
 
 import uuid
@@ -27,7 +14,6 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import _get_embedding_client, _get_llm_clinical_reasoner
 from evals.helpers import (
     FEMALE_STUDY_NCT_ID,
     ApiClientFactory,
@@ -40,7 +26,7 @@ from evals.openai_fakes import (
     MISSING_LVEF_PAYLOAD,
     PatientKeyedChatTransport,
     chat_completion_response,
-    fake_reasoner,
+    fake_openai_provider,
 )
 
 ELIGIBILITY_URL = "/api/v1/eligibility"
@@ -88,18 +74,15 @@ async def api(
     """The real stack over the seeded core patients and studies, with a fake model.
 
     SYNTH-PT-002 is POTENTIALLY_ELIGIBLE with a missing-LVEF flag; every other patient that
-    reaches the model is ELIGIBLE. No embeddings, so batch surfaces need no vector setup.
+    reaches the model is ELIGIBLE. No embeddings transport, so batch surfaces need no vector
+    setup.
     """
     await seed_eligibility_fixtures(db_session)
     transport = PatientKeyedChatTransport(
         {"SYNTH-PT-002": chat_completion_response(MISSING_LVEF_PAYLOAD)},
         default=ELIGIBLE_PAYLOAD,
     )
-    overrides = {
-        _get_llm_clinical_reasoner: lambda: fake_reasoner(transport),
-        _get_embedding_client: lambda: None,
-    }
-    async with api_client(overrides) as client:
+    async with api_client(fake_openai_provider(chat=transport)) as client:
         yield client
 
 

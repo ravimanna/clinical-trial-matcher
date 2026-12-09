@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(/app/**)",
+      "Read(/evals/**)",
+      "Edit(/app/**)",
+      "Edit(/evals/**)",
+      "Edit(/alembic/**)",
+      "Edit(/ui/**)",
+      "Edit(/scripts/**)",
+      "Edit(/.claude/**)",
+      "Edit(/.github/**)",
+      "Edit(/pyproject.toml)",
+      "Edit(/CLAUDE.md)"
+    ]
+  }
+}

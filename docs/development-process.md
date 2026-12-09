@@ -6,50 +6,60 @@ Parts of the flow are not built yet. They are marked with the story that adds th
 
 ## Roles
 
-| Role | Owns | Does not |
-|---|---|---|
-| **Tester** | The acceptance tests in `evals/acceptance/`, written from the story before any code exists | Read `app/` while writing tests, or fit tests to the implementation |
-| **Developer** (a person or a Claude session) | The code, plus its unit and integration tests | Edit the tester's tests. If one looks wrong, they raise it and agree the fix |
-| **Reviewer** | The merge decision | Approve code they have not read |
+One human reviewer approves every hand-off. Three Claude role sessions do the drafting, each in its own window and git worktree, and none of them decides or merges.
 
-In a team of one, the same person plays tester and reviewer, with a Claude tester session drafting tests for them to approve, and a Claude developer session plays developer (see [Two Claude sessions](#two-claude-sessions-tester-and-developer)). The split still pays off: a tester writing from the story catches what a developer writing from the code misses.
+| Role | Writes | Does not |
+|---|---|---|
+| **Human reviewer** | Every decision. Approves the requirements before tests start, reviews the tests, and merges the story's pull request, which is its acceptance | Approve work they have not read |
+| **PO session** | The *what* and *why* in [user-stories.md](user-stories.md): story, criteria (with `AC` IDs), Contract, Decisions, phase order, Deferred Work | Read the code, decide, or write another role's part |
+| **Tester session** | *How it is proven:* the acceptance tests in `evals/acceptance/` and the story's **Acceptance tests** block, written from the story before any code exists | Read `app/`, or fit tests to the implementation |
+| **Developer session** | *How it is built:* the code, its unit and integration tests, the story's Implementation & Guardrails, and Status `Implemented` | Edit the tester's tests or the PO's criteria ([When a session disagrees](#when-a-session-disagrees)) |
+
+The split pays off even in a team of one. Criteria written from clinical need catch what criteria written from the code would miss, and tests written from the story catch what tests written from the code would miss.
 
 ## The flow
 
 ```
-story ─► tester: failing tests ─► developer: make them pass ─► pull request + CI ─► main ─► staging ─► production
-          (branch is red)          (test-first, branch green)    (automatic gate)            (smoke)    (same image)
+PO: refine ─► tester: failing tests ─► developer: make them pass ─► one PR + CI ─► merge = acceptance ─► staging ─► production
+(reviewer      (reviewed while the       (test-first)                (automatic gate)                        (smoke)    (same image)
+ approves)      developer starts)
 ```
 
-1. **Refine the story.** Agree the acceptance criteria and the contract (endpoint, request and response, error codes) in [user-stories.md](user-stories.md). Settle any open decisions before the tester starts.
-2. **Tester goes red.** On a new story branch, write the planned acceptance tests and run them. Each must fail for the right reason, such as a missing endpoint rather than a broken fixture. Commit and push.
-3. **Developer goes green.** Work test-first beneath the acceptance tests: one small failing unit or integration test, the least code that passes it, then refactor. Run the verification gates locally before every push.
-4. **Pull request and CI.** Open a pull request into `main`. CI reruns every gate on a clean machine with a fresh database. *(CI: US-4.0, ✅.)*
-5. **Review and merge.** The tester checks edge cases the criteria missed and fills in each criterion's *Verified by* citations. A reviewer reads the code. `main` accepts only pull requests that pass CI. *(Branch protection: US-4.0, ✅: admins included, no force-pushes.)*
+All three roles push to one branch per story, `us-n.m`, and the developer opens its only pull request.
+
+1. **Refine** (`/refine US-n.m`, PO session). Settle every open decision with the human reviewer, until the story meets the *Definition of Ready* in [How to Read These Stories](user-stories.md#how-to-read-these-stories). Mark it `Refined`, then push after the reviewer approves. This is the one gate before work starts: requirements are cheap to change now and costly later.
+2. **Tester goes red** (`/write-tests US-n.m`, tester session). Write the acceptance tests and the story's Acceptance tests block. Each test must fail for the right reason, such as a missing endpoint rather than a broken fixture. Push as soon as that holds. The human reviewer reviews the tests while the developer starts; a test the reviewer changes arrives as one more push.
+3. **Developer goes green** (`/implement US-n.m`, developer session). Work test-first beneath the acceptance tests: a small failing unit or integration test, the least code that passes it, then refactor. Write Implementation & Guardrails, mark the story `Implemented`, and run the verification gates.
+4. **One pull request and CI.** The developer session opens the pull request for `us-n.m`. Its description lists the commits by role: requirements, tests, code. CI reruns every gate on a clean machine with a fresh database. *(CI: US-4.0, ✅.)*
+5. **Review and merge.** The human reviewer reads each part and merges. The merge is the story's acceptance; there is no separate "mark complete" step. `main` accepts only pull requests that pass CI. *(Branch protection: US-4.0, ✅: admins included, no force-pushes.)*
 6. **Staging.** Merging builds one Docker image, deploys it to staging with synthetic data, runs the migrations, then runs the smoke tests. Live-model tests run here nightly or on demand. *(US-5.3b.)*
 7. **Production.** The same image that passed staging is promoted unchanged, by a deliberate approval. Rollback means redeploying the previous image, so migrations must be backward-compatible. *(US-5.3b.)*
 
-## Two Claude sessions: tester and developer
+## Role sessions
 
-On one machine, the tester and developer roles each get their own git worktree and Claude session. Each session's rules live in untracked local files, so each binds only its own role:
+Each role session has its own worktree and rules. The rules are untracked local files installed from `.claude/roles/<role>/`, so each set binds only its own role:
 
-| | Developer | Tester |
-|---|---|---|
-| Folder | `clinical-trial-matcher/` (the main checkout) | `clinical-trial-matcher-tester/` (`git worktree add --detach ../clinical-trial-matcher-tester origin/main`) |
-| `.claude/settings.local.json` | denies edits under `evals/acceptance/` | denies reading and editing `app/`, so tests come from the story, not the code |
-| `CLAUDE.local.md` | "You are the developer session …" | "You are the tester session …" |
-| `.env` | `DATABASE_URL=…/app_db`, so tests use `app_db_test` | `DATABASE_URL=…/app_db_tester`, so tests use `app_db_tester_test` and both suites can run at once |
-| Branch | `us-<n>.<m>-<slug>`, started from the tester's branch | `us-<n>.<m>-tests`, started from `origin/main` |
+| | PO session | Tester session | Developer session |
+|---|---|---|---|
+| Folder | `../<repo>-po` | `../<repo>-tester` | the main checkout |
+| Permission denies | reading `app/` and `evals/`; editing outside `docs/` | reading and editing `app/`; editing outside `evals/acceptance/` and `docs/` | editing `evals/acceptance/` |
+| Test database | none: it runs no database tests | `app_db_tester_test` | `app_db_test` |
+| Commands | `/refine`, `/backlog` | `/write-tests` | `/implement` |
 
-Git won't check out one branch in two worktrees, hence the two branches. A story runs like this:
+* **Setup:** `scripts/setup-role-worktree.sh po|tester|developer` creates the worktree if needed, and installs its `CLAUDE.local.md`, `.claude/settings.local.json` and `.env`. Re-run it after changing a template. Open each folder in its own window (`code ../<repo>-po`).
+* **One session per story.** Start every story in a new chat. A story's state lives in its Status and on its branch, never in a chat. Each command starts by fetching, so there is nothing to clean up afterwards; `git fetch --prune` drops merged branches.
+* **One branch, three worktrees.** Git won't check out one branch in two worktrees, so each session works on a local branch named for its role (`us-n.m-po`, `-tester`, `-dev`) and pushes to `us-n.m` with `git push origin HEAD:us-n.m`. Before pushing, it merges the latest with `git pull origin us-n.m`. Roles edit different files, or different sections of `user-stories.md`, so these merges rarely conflict.
+* **Black-box helpers.** Acceptance tests install the fake AI provider with `fake_openai_provider(...)` from `evals/openai_fakes.py`. It replaces only the raw SDK client, so the app's own factories and wrappers still run, and the tester never imports from `app/`.
+* **Limitation:** permission denies stop Claude's file tools, not shell commands (`cat app/…`, `sed -i`). Each role's rules forbid those too. Review is the backstop: the commits are listed by role, so an edit outside a role's part stands out.
 
-1. **Tester session:** in a second VS Code window (`code ../clinical-trial-matcher-tester`), Claude drafts `evals/acceptance/test_us_<n>_<m>_<slug>.py` from the story. You review every test against its criterion; the tests are yours once you approve them.
-2. **Red:** `uv run pytest evals/acceptance -v`. Each test fails for the right reason. Commit and push `us-<n>.<m>-tests`; CI goes red, which is allowed on a story branch.
-3. **Developer session:** in this window, `git fetch && git switch -c us-<n>.<m>-<slug> origin/us-<n>.<m>-tests`, then implement test-first until the acceptance tests pass.
-4. **If a test is wrong:** the developer says so. The tester fixes it and pushes; the developer runs `git merge origin/us-<n>.<m>-tests`. Never fix it from the developer side.
-5. **Merge:** the developer opens the pull request from `us-<n>.<m>-<slug>`; CI goes green; you merge.
+## Pull requests other than stories
 
-**Limitation:** the rules stop Claude's file tools, not shell commands (`cat app/…`, `sed -i`). Each session's `CLAUDE.local.md` forbids those too. Review is the backstop: a developer pull request that changes `evals/acceptance/` shows it in the diff.
+* **Backlog-only changes** (`/backlog <topic>`, PO session): reordering phases, adding, splitting or dropping stories, refining ahead, deferring work. Each goes on `backlog-<topic>` from `main` as a small pull request, and never touches a story that has a branch.
+* **Process changes** (`process-<topic>`, developer session) are reviewed line by line.
+
+## When a session disagrees
+
+A session that thinks another role's part is wrong stops. It tells the human reviewer what is wrong, why, and what it proposes, and never edits that part itself. The owner fixes it on the story branch: the tester for a test or a reading, the PO for a criterion or the Contract, the developer for a design. Everyone else picks the fix up with their next `git pull`, and the commit is the durable record.
 
 ## Branching: GitHub flow
 
@@ -76,19 +86,19 @@ We do not use Gitflow. Its `develop` and `release/*` branches suit software ship
 | **Unit** | One rule in isolation | `evals/test_<module>.py` (pure `app/domain/` modules, clients behind fake transports) | Developer | Every run |
 | **Integration** | Transactions, locks and audit against a real PostgreSQL | `evals/test_<module>.py` (repositories, services) | Developer | Every run |
 | **API** | The whole app in-process: routing, validation, errors | `evals/test_<router>.py` | Developer | Every run |
-| **Acceptance** | One story's criteria, black-box through the API | `evals/acceptance/test_us_<n>_<m>_<slug>.py` | Tester | Every run, including CI |
-| **Guardrails** | Layering, logging rules, docs traceability | `evals/test_architecture_guardrails.py`, `evals/test_user_stories.py` | Developer | Every run |
+| **Acceptance** | One story's criteria, black-box through the API, each test traced to a criterion in the story's Acceptance tests block | `evals/acceptance/test_us_<n>_<m>_<slug>.py` | Tester session | Every run, including CI |
+| **Guardrails** | Layering, logging rules, docs traceability, Definition of Ready, acceptance tracing | `evals/test_architecture_guardrails.py`, `evals/test_user_stories.py` | Developer | Every run |
 | **Live** | Real model behaviour | `evals/test_llm_clinical_reasoner_live.py` | Developer | Opt-in: `pytest -m live` |
 | **Smoke** | A deployed system is up and wired correctly | `smoke/`, outside `evals/`, against `SMOKE_BASE_URL` | Developer | After each deploy (US-5.3b) |
 
-The tester's acceptance tests form the outer loop: is the story done, as a user would see it? The developer's unit and integration tests form the inner loop: how is it built, and which rule broke? Both end up cited under *Verified by*.
+The tester's acceptance tests form the outer loop: is the story done, as a user would see it? The developer's unit and integration tests form the inner loop: how is it built, and which rule broke? The tester's tests are traced in the story's Acceptance tests block; the developer's decisive tests are cited under *Verified by*.
 
 ## From acceptance criteria to tests
 
 How to write a story is described in [How to Read These Stories](user-stories.md#how-to-read-these-stories). For the tester, the essentials are:
 
 * **Criteria describe behaviour, not mechanism.** "A stale result cannot be accepted", not "the graph suspends at `interrupt()`". Endpoints and codes belong in the story's contract.
-* **Every tagged criterion has at least one test, and every test traces to one criterion.** A test with no criterion means a criterion is missing; a criterion with no test is a promise nothing checks.
+* **Every tagged criterion has at least one test, and every test traces to one criterion,** by its `AC` ID in the Acceptance tests block. A test with no criterion means a criterion is missing; a criterion with no test is a promise nothing checks. `evals/test_user_stories.py` enforces both.
 * **Cover what goes wrong, not only what goes right:** missing data, refusals, conflicts, and "nothing is saved".
-* **Every new test must fail first.** A test that passes before the code exists proves nothing about that code. If it guards behaviour that already exists, say so in the story.
-* **Over time,** a story's *Planned acceptance tests* become *Verified by* citations, which `evals/test_user_stories.py` keeps honest.
+* **Every new test must fail first.** A test that passes before the code exists proves nothing about that code. If it guards behaviour that already exists, say so in a *Reading*.
+* **When the criterion is ambiguous,** record your interpretation as a *Reading* in the block. If the interpretation would change the criterion, take it to the PO session.
