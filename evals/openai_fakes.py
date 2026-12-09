@@ -6,6 +6,7 @@ real SDK exception types, and the `TrialClinicalAssessment` guardrail all run un
 """
 
 import asyncio
+import inspect
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -15,6 +16,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from app.clients import EmbeddingClient, LLMClinicalReasoner
+from app.core.dependencies import _get_openai_client
 from app.core.embeddings import CRITERIA_EMBEDDING_DIMENSIONS
 from evals.ctgov_fakes import ScriptedTransport, Step
 
@@ -337,3 +339,34 @@ def fake_embedding_client(
         batch_size=batch_size,
         max_concurrent_batches=max_concurrent_batches,
     )
+
+
+def fake_openai_provider(
+    *,
+    chat: ScriptedTransport | KeyedChatTransport | None = None,
+    embeddings: EmbeddingTransport | ScriptedTransport | None = None,
+) -> dict[Callable[..., Any], Callable[[], Any]]:
+    """Dependency overrides that put a fake AI provider behind the app, for black-box tests.
+
+    Only the raw SDK client is replaced, so the app's own factories and any wrapper they apply
+    (such as PII scrubbing) still run, and the transports record exactly what left the app.
+    Pass the result to `api_client(...)`; acceptance tests then never name an `app/` symbol.
+    """
+    routes = {"/embeddings": embeddings, "/chat/completions": chat}
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        for suffix, transport in routes.items():
+            if request.url.path.endswith(suffix):
+                if transport is None:
+                    raise AssertionError(f"no fake {suffix.strip('/').split('/')[0]} transport")
+                response = transport.handler(request)
+                return await response if inspect.isawaitable(response) else response
+        raise AssertionError(f"unexpected AI provider request: {request.url.path}")
+
+    client = AsyncOpenAI(
+        api_key="test-key",
+        base_url=TEST_OPENAI_BASE_URL,
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+    return {_get_openai_client: lambda: client}

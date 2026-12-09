@@ -12,12 +12,7 @@ All AI recommendations produce clause-level protocol citations, flag missing pre
 In clinical AI, *how* a rule is enforced is part of the requirement, so every story keeps its implementation detail attached:
 
 * **Status** and **Depends on**. Status is `Planned`, then `Refined` once the story is ready for the tester (the PO session sets it), then `Implemented` (the developer session sets it, in the pull request the human reviewer merges as acceptance).
-* **Who writes what.** Three Claude role sessions share this file, and the human reviewer approves each one's part ([development-process.md](development-process.md#role-sessions)):
-  * **PO session:** the story, Depends on, Acceptance Criteria, Contract, Decisions, phase order, Deferred Work and this introduction.
-  * **Tester session:** the **Acceptance tests** block.
-  * **Developer session:** Implementation & Guardrails, and Status `Implemented`.
-
-  A session that thinks another's part is wrong reports it to the human reviewer rather than editing it.
+* **Who writes what.** The PO session writes the story, criteria, Contract, Decisions, phase order, Deferred Work and this introduction. The tester session writes the **Acceptance tests** block. The developer session writes Implementation & Guardrails and sets Status `Implemented`. The process is in [development-process.md](development-process.md).
 * **As a / I want / So that**, written from a real user's point of view (see Personas). Platform work with no direct user is labelled an **Enabler**.
 * **Acceptance Criteria**: observable behaviour, written from clinical and regulatory need rather than from what the code happens to do, in Given/When/Then where it helps. Each criterion starts with a stable ID (`**AC1**`, `**AC2**`, …) that is never renumbered, so tests can trace to it. They are UI- and API-agnostic: endpoints, HTTP status codes, enum values and error codes belong in Implementation & Guardrails. Criteria tagged **[Safety]**, **[Compliance]**, **[Privacy]** or **[Security]** are non-negotiable domain constraints. A criterion marked **(Not yet met)** is a requirement the current code does not satisfy.
 * **Contract**: the observable interface the tester tests against before any code exists: endpoints, request and response fields, status and error codes, and log events. The PO session writes it from the documented API, not from the code.
@@ -25,6 +20,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 * **Acceptance tests**: the tester's traceability block, under the criteria. It names the story's module in `evals/acceptance/`, lists the tests for each criterion (for example ``AC1: `test_…` ``), and records any *Reading* of a point the story left open. A reading that would change a criterion goes back to the PO session.
   * Every acceptance test traces to exactly one criterion, and every tagged criterion has at least one test. A test with no criterion means a criterion is missing.
   * Each new test must fail before the code that satisfies it exists. A test that passes first proves nothing about that code, so if it only guards behaviour that already exists, the reading says so.
+  * A tagged criterion that cannot be observed through the API, such as a code property, is listed with the reason instead of tests (`AC7: not observable through the API; …`). The developer's guardrail test then verifies it.
   * `evals/test_user_stories.py` checks the block against the module.
 * **Implementation & Guardrails**: traceability only, one bullet per safeguard: what enforces it and where (a public module or service), why in one clause or a decision reference (D-n), and *Verified by* its decisive tests: the one that fails when the safeguard is removed (noted "seen to fail") and any negative control, usually one to three. Edge-case tests stay in the test files. **Accepted limitations** close the section. *Verified by* cites the developer's decisive unit and integration tests; acceptance tests are traced in the tester's block. Private helpers, call order (unless the order is the rule), field lists and history live in the code, under **Decisions**, or nowhere. `evals/test_user_stories.py` fails if a *Verified by* test no longer exists, or if an implemented story names an `app/`, `evals/` or `alembic/` path that does not exist.
 * **Open Decisions**: places where the current behaviour and the clinical or regulatory view disagree, each with a proposal. They are resolved by changing the code or by promoting the behaviour to an acceptance criterion, never by leaving them open indefinitely. Once resolved, each becomes a dated line under **Decisions** recording what changed and why, linking to [model-evaluations.md](model-evaluations.md) when live-model evidence drove it.
@@ -625,15 +621,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **Implementation & Guardrails (planned):**
     * **One rule, at the boundary.** A pure scrubber in `app/core/pii_scrubber.py` (in `core/`, because clients may not import `domain/`), applied to the full text of each request as it leaves: a scrubbing wrapper around the clinical reasoner and around the embedding client, built in `app/core/dependencies.py`. This is where the reasoner Protocol is introduced (D-11). A guardrail test asserts that no factory returns an unwrapped provider client.
     * **Stored data is untouched.** Fingerprints, audit snapshots and the match all use the original chart; only the outbound request is scrubbed.
-    * **Planned acceptance tests** (the tester's red list, `evals/acceptance/test_us_5_1_pii_redaction.py`). No endpoint shows what was sent, so these observe the outbound request at the faked provider transport (`evals/openai_fakes.py`), the same seam every AI test uses; the app itself stays a black box:
-      * `test_identifiers_in_the_chart_never_reach_the_model`
-      * `test_identifiers_never_reach_the_embedding_service_in_patient_search`
-      * `test_identifiers_in_trial_text_never_reach_the_embedding_service`
-      * `test_clinical_values_reach_the_model_unchanged`
-      * `test_redaction_does_not_block_the_evaluation`
-      * `test_stored_chart_keeps_its_original_values`
-      * `test_redaction_logs_counts_never_values`
-    * The **[Security]** "no bypass" criterion is a code property, not visible through the API: the developer's guardrail test covers it.
+    * **AC7 is a code property, not visible through the API.** The developer's guardrail test covers it.
   * **Decisions** (2026-12-08):
     * **Everything sent to the provider is scrubbed, not only free text.** Chart fields are free-form strings too, and two paths already send chart content out (evaluation and search). Scrubbing at the client boundary covers both, and US-4.1 inherits it.
     * **Four identifiers by pattern.** Names, street addresses and dates of birth need a named-entity model, not patterns, and a date pattern would also catch clinical dates. They are deferred ([Deferred Work](#deferred-work)).

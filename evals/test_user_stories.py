@@ -44,12 +44,11 @@ _CRITERION = re.compile(r"^    \* (?:\*\*(AC\d+)\*\* )?(.*)$")
 _TAG = re.compile(r"\*\*\[(Safety|Compliance|Privacy|Security)\]\*\*")
 _CONTRACT_HEADER = "  * **Contract:**"
 _OPEN_DECISIONS = "**Open Decisions:**"
-_PLANNED_TESTS = "**Planned acceptance tests**"
 # The tester's traceability block: one line per criterion, then any readings of open points.
 _ACCEPTANCE_BLOCK = re.compile(
     r"^  \* \*\*Acceptance tests\*\* \(`(evals/acceptance/[\w.]+)`\):$", re.MULTILINE
 )
-_TRACE_LINE = re.compile(r"^    \* (AC\d+): (.*)$")
+_TRACE_LINE = re.compile(r"^    \* (AC\d+):\s*(.*)$")
 
 
 def cited_test_names(document: str) -> list[str]:
@@ -138,18 +137,29 @@ def find_unready_stories(document: str) -> list[str]:
     return problems
 
 
-def acceptance_trace(story: str) -> tuple[str | None, list[tuple[str, str]]]:
-    """(module the story's Acceptance tests block names, [(criterion ID, test name), ...])."""
+def acceptance_trace(story: str) -> tuple[str | None, list[tuple[str, str]], dict[str, str]]:
+    """The story's Acceptance tests block: (module it names, [(criterion ID, test name), ...],
+    {criterion ID: reason} for criteria it explains rather than tests).
+
+    A criterion that cannot be observed through the API (a code property such as "nothing can
+    bypass the scrubber") is listed with the reason instead of tests; the developer's guardrail
+    test then verifies it.
+    """
     block = _ACCEPTANCE_BLOCK.search(story)
     if not block:
-        return None, []
+        return None, [], {}
     header = story[block.start() : block.end()]
     pairs: list[tuple[str, str]] = []
+    untested: dict[str, str] = {}
     for line in story_block(story, header):
         match = _TRACE_LINE.match(line)
-        if match:
-            pairs += [(match.group(1), name) for name in _CITED_TEST.findall(match.group(2))]
-    return block.group(1), pairs
+        if not match:
+            continue
+        names = _CITED_TEST.findall(match.group(2))
+        pairs += [(match.group(1), name) for name in names]
+        if not names:
+            untested[match.group(1)] = match.group(2).strip()
+    return block.group(1), pairs, untested
 
 
 def module_test_names(path: Path) -> list[str]:
@@ -172,7 +182,7 @@ def find_tracing_problems(document: str, acceptance_dir: Path, root: Path) -> li
         story = by_id.get(story_id or "")
         if story_id is None or story is None:
             continue  # reported by the module-naming check
-        module, pairs = acceptance_trace(story)
+        module, pairs, untested = acceptance_trace(story)
         if module is None:
             problems.append(f"{story_id}: no Acceptance tests block")
             continue
@@ -188,21 +198,14 @@ def find_tracing_problems(document: str, acceptance_dir: Path, root: Path) -> li
         problems += [
             f"{story_id}: {n} is listed twice" for n in sorted(set(listed)) if listed.count(n) > 1
         ]
-        traced = {c for c, _ in pairs}
+        traced = {c for c, _ in pairs} | {c for c, reason in untested.items() if reason}
+        problems += [f"{story_id}: {c} is not a criterion" for c in untested if c not in known]
         problems += [
             f"{story_id}: {c} is tagged but has no acceptance test"
             for c, tags in criteria(story)
             if c is not None and tags and c not in traced
         ]
     return problems
-
-
-def find_implemented_stories_with_planned_tests(document: str) -> list[str]:
-    return [
-        story_id
-        for story_id, story in implemented_stories(document).items()
-        if _PLANNED_TESTS in story
-    ]
 
 
 def find_missing_paths(document: str, root: Path) -> list[str]:
@@ -467,9 +470,13 @@ def test_tracing_guardrail_flags_untraced_tests_and_untested_criteria(tmp_path: 
         "    * **AC1** **[Safety]** Traced.\n"
         "    * **AC2** **[Privacy]** Never tested.\n"
         "    * **AC3** Untagged, so a test is optional.\n"
+        "    * **AC4** **[Security]** A code property, explained instead of tested.\n"
+        "    * **AC5** **[Security]** Listed with neither a test nor a reason.\n"
         "  * **Acceptance tests** (`evals/acceptance/test_us_1_1_x.py`):\n"
         "    * AC1: `test_a`, `test_a`, `test_gone`\n"
         "    * AC9: `test_b`\n"
+        "    * AC4: not observable through the API; the developer's guardrail test covers it.\n"
+        "    * AC5:\n"
         "    * Reading: `test_c` is mentioned here but not traced.\n"
         "* **US-1.2: No block**\n"
         "  * **Acceptance Criteria:**\n"
@@ -481,18 +488,6 @@ def test_tracing_guardrail_flags_untraced_tests_and_untested_criteria(tmp_path: 
         "US-1.1: test_c is not listed",
         "US-1.1: test_a is listed twice",
         "US-1.1: AC2 is tagged but has no acceptance test",
+        "US-1.1: AC5 is tagged but has no acceptance test",
         "US-1.2: no Acceptance tests block",
     ]
-
-
-def test_implemented_stories_carry_no_planned_tests() -> None:
-    document = USER_STORIES.read_text(encoding="utf-8")
-    assert find_implemented_stories_with_planned_tests(document) == []
-
-
-def test_planned_tests_guardrail_flags_implemented_stories_only() -> None:
-    document = (
-        "* **US-1.1: Done**\n  * **Status:** Implemented\n  * **Planned acceptance tests**: x\n"
-        "* **US-1.2: Coming**\n  * **Status:** Refined\n  * **Planned acceptance tests**: y\n"
-    )
-    assert find_implemented_stories_with_planned_tests(document) == ["US-1.1"]

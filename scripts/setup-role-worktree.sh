@@ -3,7 +3,7 @@
 # The developer works in the main checkout; po and tester each get a sibling worktree
 # (../<repo>-<role>). The role's templates in .claude/roles/<role>/ are copied in as the
 # untracked CLAUDE.local.md and .claude/settings.local.json, and .env is the main checkout's
-# with the role's own database name, so every role's tests run against their own database.
+# with the tester's own database name, so the tester's and developer's suites never collide.
 # Safe to re-run: it refreshes an existing worktree's rules.
 set -euo pipefail
 
@@ -26,13 +26,15 @@ mkdir -p "$target/.claude"
 cp "$templates/rules.md" "$target/CLAUDE.local.md"
 cp "$templates/settings.json" "$target/.claude/settings.local.json"
 
-database="$(tr -d '[:space:]' <"$templates/database")"
+# The PO session runs no database tests, so it keeps the main checkout's .env unchanged.
 if [ "$target" != "$main" ]; then
-  sed -E "s#^(DATABASE_URL=.*/)[A-Za-z0-9_]+\$#\\1$database#" "$main/.env" >"$target/.env"
+  if [ -f "$templates/database" ]; then
+    database="$(tr -d '[:space:]' <"$templates/database")"
+    sed -E "s#^(DATABASE_URL=.*/)[A-Za-z0-9_]+\$#\\1$database#" "$main/.env" >"$target/.env"
+  else
+    cp "$main/.env" "$target/.env"
+  fi
 fi
-grep -q "^DATABASE_URL=.*/$database\$" "$target/.env" || {
-  echo "warning: $target/.env does not point DATABASE_URL at $database" >&2
-}
 
 (cd "$target" && uv sync --quiet --extra dev)
-echo "$role session ready in $target (tests use ${database}_test)"
+echo "$role session ready in $target"
