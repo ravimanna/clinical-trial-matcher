@@ -35,6 +35,21 @@ _TOUR_STOP = re.compile(r"^\*\*\[[^\]]+\]\(\.\./([\w./-]+\.py)\)\*\*(?: · (.+))
 _TOUR_SYMBOL = re.compile(r"`([A-Za-z_][\w.]*)`")
 # One acceptance module per story: test_us_<n>_<m>[a-z]_<slug>.py names US-<n>.<m>[a-z].
 _ACCEPTANCE_MODULE = re.compile(r"^test_us_(\d+)_(\d+[a-z]?)_\w+\.py$")
+_STATUS = re.compile(r"^  \* \*\*Status:\*\* (\w+)", re.MULTILINE)
+_REFINED = "Refined"
+# A story's top-level bullets are indented two spaces; criteria sit four spaces deep beneath one.
+_STORY_BULLET = re.compile(r"^  \* ")
+_CRITERIA_HEADER = "  * **Acceptance Criteria:**"
+_CRITERION = re.compile(r"^    \* (?:\*\*(AC\d+)\*\* )?(.*)$")
+_TAG = re.compile(r"\*\*\[(Safety|Compliance|Privacy|Security)\]\*\*")
+_CONTRACT_HEADER = "  * **Contract:**"
+_OPEN_DECISIONS = "**Open Decisions:**"
+_PLANNED_TESTS = "**Planned acceptance tests**"
+# The tester's traceability block: one line per criterion, then any readings of open points.
+_ACCEPTANCE_BLOCK = re.compile(
+    r"^  \* \*\*Acceptance tests\*\* \(`(evals/acceptance/[\w.]+)`\):$", re.MULTILINE
+)
+_TRACE_LINE = re.compile(r"^    \* (AC\d+): (.*)$")
 
 
 def cited_test_names(document: str) -> list[str]:
@@ -65,12 +80,129 @@ def find_orphaned_citations(document: str, defined: set[str]) -> list[str]:
     return [name for name in cited_test_names(document) if name not in defined]
 
 
-def implemented_stories(document: str) -> dict[str, str]:
-    """Story ID -> text of each story marked Implemented. Planned stories name files to come."""
+def stories(document: str) -> dict[str, str]:
+    """Story ID -> the story's text, from its header to the next story's."""
     headers = list(_STORY_HEADER.finditer(document))
     ends = [h.start() for h in headers[1:]] + [len(document)]
-    stories = {h.group(1): document[h.start() : end] for h, end in zip(headers, ends, strict=True)}
-    return {story_id: text for story_id, text in stories.items() if _IMPLEMENTED in text}
+    return {h.group(1): document[h.start() : end] for h, end in zip(headers, ends, strict=True)}
+
+
+def implemented_stories(document: str) -> dict[str, str]:
+    """Story ID -> text of each story marked Implemented. Planned stories name files to come."""
+    return {story_id: text for story_id, text in stories(document).items() if _IMPLEMENTED in text}
+
+
+def story_status(story: str) -> str | None:
+    match = _STATUS.search(story)
+    return match.group(1) if match else None
+
+
+def story_block(story: str, header: str) -> list[str]:
+    """The lines beneath a story's top-level bullet, up to its next top-level bullet."""
+    lines = story.splitlines()
+    if header not in lines:
+        return []
+    start = lines.index(header) + 1
+    end = next((i for i in range(start, len(lines)) if _STORY_BULLET.match(lines[i])), len(lines))
+    return lines[start:end]
+
+
+def criteria(story: str) -> list[tuple[str | None, set[str]]]:
+    """(criterion ID or None, its tags) for each acceptance criterion, in order."""
+    found: list[tuple[str | None, set[str]]] = []
+    for line in story_block(story, _CRITERIA_HEADER):
+        match = _CRITERION.match(line)
+        if match:
+            found.append((match.group(1), set(_TAG.findall(match.group(2)))))
+    return found
+
+
+def find_criterion_id_problems(story_id: str, story: str) -> list[str]:
+    ids = [criterion_id for criterion_id, _ in criteria(story)]
+    problems = [f"{story_id}: a criterion has no AC ID" for i in ids if i is None][:1]
+    duplicates = sorted({i for i in ids if i is not None and ids.count(i) > 1})
+    return problems + [f"{story_id}: {i} is used twice" for i in duplicates]
+
+
+def find_unready_stories(document: str) -> list[str]:
+    """Definition of Ready: a Refined story is complete enough for the tester to start."""
+    problems: list[str] = []
+    for story_id, story in stories(document).items():
+        if story_status(story) != _REFINED:
+            continue
+        problems += find_criterion_id_problems(story_id, story)
+        if _CONTRACT_HEADER not in story.splitlines():
+            problems.append(f"{story_id}: no Contract")
+        if _OPEN_DECISIONS in story:
+            problems.append(f"{story_id}: Open Decisions remain")
+    return problems
+
+
+def acceptance_trace(story: str) -> tuple[str | None, list[tuple[str, str]]]:
+    """(module the story's Acceptance tests block names, [(criterion ID, test name), ...])."""
+    block = _ACCEPTANCE_BLOCK.search(story)
+    if not block:
+        return None, []
+    header = story[block.start() : block.end()]
+    pairs: list[tuple[str, str]] = []
+    for line in story_block(story, header):
+        match = _TRACE_LINE.match(line)
+        if match:
+            pairs += [(match.group(1), name) for name in _CITED_TEST.findall(match.group(2))]
+    return block.group(1), pairs
+
+
+def module_test_names(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.name.startswith("test_")
+    ]
+
+
+def find_tracing_problems(document: str, acceptance_dir: Path, root: Path) -> list[str]:
+    """Every acceptance test traces to one criterion; every tagged criterion has a test."""
+    by_id = stories(document)
+    problems: list[str] = []
+    for path in sorted(acceptance_dir.glob("test_us_*.py")):
+        match = _ACCEPTANCE_MODULE.match(path.name)
+        story_id = f"US-{match.group(1)}.{match.group(2)}" if match else None
+        story = by_id.get(story_id or "")
+        if story_id is None or story is None:
+            continue  # reported by the module-naming check
+        module, pairs = acceptance_trace(story)
+        if module is None:
+            problems.append(f"{story_id}: no Acceptance tests block")
+            continue
+        if root / module != path:
+            problems.append(f"{story_id}: Acceptance tests block names {module}")
+        problems += find_criterion_id_problems(story_id, story)
+        known = {criterion_id for criterion_id, _ in criteria(story)}
+        in_module = module_test_names(path)
+        listed = [name for _, name in pairs]
+        problems += [f"{story_id}: {c} is not a criterion" for c, _ in pairs if c not in known]
+        problems += [f"{story_id}: {n} does not exist" for n in listed if n not in in_module]
+        problems += [f"{story_id}: {n} is not listed" for n in in_module if n not in listed]
+        problems += [
+            f"{story_id}: {n} is listed twice" for n in sorted(set(listed)) if listed.count(n) > 1
+        ]
+        traced = {c for c, _ in pairs}
+        problems += [
+            f"{story_id}: {c} is tagged but has no acceptance test"
+            for c, tags in criteria(story)
+            if c is not None and tags and c not in traced
+        ]
+    return problems
+
+
+def find_implemented_stories_with_planned_tests(document: str) -> list[str]:
+    return [
+        story_id
+        for story_id, story in implemented_stories(document).items()
+        if _PLANNED_TESTS in story
+    ]
 
 
 def find_missing_paths(document: str, root: Path) -> list[str]:
@@ -281,3 +413,86 @@ def test_defined_test_names_include_tests_in_subfolders(tmp_path: Path) -> None:
         "def test_in_subfolder():\n    pass\n"
     )
     assert defined_test_names(tmp_path) == {"test_in_subfolder"}
+
+
+def test_refined_stories_are_ready_for_the_tester() -> None:
+    assert find_unready_stories(USER_STORIES.read_text(encoding="utf-8")) == []
+
+
+def test_definition_of_ready_flags_incomplete_refined_stories() -> None:
+    document = (
+        "* **US-1.1: Ready**\n"
+        "  * **Status:** Refined\n"
+        "  * **Acceptance Criteria:**\n"
+        "    * **AC1** **[Safety]** Something holds.\n"
+        "      * A detail beneath it, not a criterion.\n"
+        "  * **Contract:**\n"
+        "    * `GET /things`.\n"
+        "* **US-1.2: Not ready**\n"
+        "  * **Status:** Refined\n"
+        "  * **Acceptance Criteria:**\n"
+        "    * **AC1** One.\n"
+        "    * **AC1** Two.\n"
+        "    * Three, with no ID.\n"
+        "  * **Open Decisions:**\n"
+        "    * Undecided.\n"
+        "* **US-1.3: Planned, so not checked**\n"
+        "  * **Status:** Planned\n"
+        "  * **Acceptance Criteria:**\n"
+        "    * No ID yet.\n"
+    )
+    assert find_unready_stories(document) == [
+        "US-1.2: a criterion has no AC ID",
+        "US-1.2: AC1 is used twice",
+        "US-1.2: no Contract",
+        "US-1.2: Open Decisions remain",
+    ]
+
+
+def test_every_acceptance_test_traces_to_one_criterion() -> None:
+    document = USER_STORIES.read_text(encoding="utf-8")
+    assert find_tracing_problems(document, ACCEPTANCE_DIR, PROJECT_ROOT) == []
+
+
+def test_tracing_guardrail_flags_untraced_tests_and_untested_criteria(tmp_path: Path) -> None:
+    acceptance = tmp_path / "evals" / "acceptance"
+    acceptance.mkdir(parents=True)
+    (acceptance / "test_us_1_1_x.py").write_text(
+        "def test_a():\n    pass\n\nasync def test_b():\n    pass\n\ndef test_c():\n    pass\n"
+    )
+    (acceptance / "test_us_1_2_y.py").write_text("def test_d():\n    pass\n")
+    document = (
+        "* **US-1.1: Traced badly**\n"
+        "  * **Acceptance Criteria:**\n"
+        "    * **AC1** **[Safety]** Traced.\n"
+        "    * **AC2** **[Privacy]** Never tested.\n"
+        "    * **AC3** Untagged, so a test is optional.\n"
+        "  * **Acceptance tests** (`evals/acceptance/test_us_1_1_x.py`):\n"
+        "    * AC1: `test_a`, `test_a`, `test_gone`\n"
+        "    * AC9: `test_b`\n"
+        "    * Reading: `test_c` is mentioned here but not traced.\n"
+        "* **US-1.2: No block**\n"
+        "  * **Acceptance Criteria:**\n"
+        "    * **AC1** Something.\n"
+    )
+    assert find_tracing_problems(document, acceptance, tmp_path) == [
+        "US-1.1: AC9 is not a criterion",
+        "US-1.1: test_gone does not exist",
+        "US-1.1: test_c is not listed",
+        "US-1.1: test_a is listed twice",
+        "US-1.1: AC2 is tagged but has no acceptance test",
+        "US-1.2: no Acceptance tests block",
+    ]
+
+
+def test_implemented_stories_carry_no_planned_tests() -> None:
+    document = USER_STORIES.read_text(encoding="utf-8")
+    assert find_implemented_stories_with_planned_tests(document) == []
+
+
+def test_planned_tests_guardrail_flags_implemented_stories_only() -> None:
+    document = (
+        "* **US-1.1: Done**\n  * **Status:** Implemented\n  * **Planned acceptance tests**: x\n"
+        "* **US-1.2: Coming**\n  * **Status:** Refined\n  * **Planned acceptance tests**: y\n"
+    )
+    assert find_implemented_stories_with_planned_tests(document) == ["US-1.1"]
