@@ -587,6 +587,23 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **AC9** **Given** a reviewed result is re-evaluated, **then** it returns to pending review, and its earlier reviews stay in its history.
     * **AC10** **[Compliance]** Reviews are only ever added, never edited or deleted. A later review supersedes an earlier one, and the full history is visible. Each review is audited together with the review itself, or neither is saved.
     * **AC11** A review of a result that does not exist is reported as not found.
+  * **Acceptance tests** (`evals/acceptance/test_us_4_2_sign_off.py`):
+    * AC1: `test_unreviewed_match_is_pending_review_on_every_surface`, `test_reviewed_match_shows_its_decision_on_every_surface`
+    * AC2: `test_reviewer_can_accept_or_reject_with_a_reason`
+    * AC3: `test_review_without_actor_or_reason_is_422_and_writes_nothing`
+    * AC4: `test_review_by_a_non_clinical_role_is_403_and_writes_nothing`
+    * AC5: `test_rejection_keeps_the_ai_verdict_and_is_never_shown_as_eligible`
+    * AC6: `test_review_never_changes_the_ai_verdict`
+    * AC7: `test_review_of_a_superseded_evaluation_is_refused`
+    * AC8: `test_stale_match_cannot_be_accepted`
+    * AC9: `test_re_evaluation_returns_the_match_to_pending_review`
+    * AC10: `test_every_review_is_audited_and_history_is_kept`
+    * AC11: `test_review_of_unknown_match_is_404`
+    * Reading: `test_unreviewed_match_is_pending_review_on_every_surface` is a regression guard, green before US-4.2 was built, because every surface already reported pending (D-10). Every other test was red until then.
+    * Reading: "nothing is saved" means the match stays `PENDING_REVIEW`, its review history is empty and no `MATCH_REVIEWED` audit entry exists.
+    * Reading: a rejection is signalled by `review_status` `REJECTED` alone; the AI's `overall_status` is never changed. Both clinical roles may review, so AC2 is tested as a physician and as a coordinator.
+    * Reading: each review is audited as `MATCH_REVIEWED`, with the reviewer's id and role. "Never edited or deleted" means no PUT, PATCH or DELETE on a review or the history exists (`404` or `405`). "Or neither is saved" cannot be provoked through the API; the developer's integration test covers it.
+    * Reading: a result is made stale by re-seeding its patient with one lab value changed.
   * **Contract:**
     * `POST /api/v1/eligibility/matches/{match_id}/reviews` (`decision` `ACCEPTED` or `REJECTED`, `reason`, and the `evaluated_at` the reviewer saw) → `201` with the review (`id`, `match_id`, `decision`, `reason`, `reviewer_id`, `reviewer_role`, `reviewed_at`, `evaluated_at`); `X-Actor-ID` required via `ClinicalActorContextDep`. `GET .../reviews` returns the history as the standard page envelope, newest first, earlier evaluations included. Every match surface reports `review_status` (`PENDING_REVIEW`, `ACCEPTED`, `REJECTED`); the match detail also carries `latest_review`, or null while pending. Errors: unknown match `404`; missing actor or a missing or blank reason `422`; another role `403 REVIEWER_ROLE_NOT_PERMITTED` (`PermissionDeniedError`, a new sibling of `DomainError` in the error table); a superseded evaluation `400 MATCH_RE_EVALUATED_SINCE_REVIEW`; accepting a stale result `400 MATCH_STALE`. *Verified by* the acceptance suite `evals/acceptance/test_us_4_2_sign_off.py` (written by the tester before the code; all twelve planned tests): `test_unreviewed_match_is_pending_review_on_every_surface` (a guard, green before the code), `test_reviewed_match_shows_its_decision_on_every_surface`, `test_reviewer_can_accept_or_reject_with_a_reason`, `test_review_without_actor_or_reason_is_422_and_writes_nothing`, `test_review_by_a_non_clinical_role_is_403_and_writes_nothing`, `test_rejection_keeps_the_ai_verdict_and_is_never_shown_as_eligible`, `test_review_never_changes_the_ai_verdict`, `test_review_of_a_superseded_evaluation_is_refused`, `test_stale_match_cannot_be_accepted`, `test_re_evaluation_returns_the_match_to_pending_review`, `test_every_review_is_audited_and_history_is_kept`, `test_review_of_unknown_match_is_404`.
   * **Implementation & Guardrails:**
