@@ -16,6 +16,7 @@ import pytest
 from openai import AsyncOpenAI
 
 from app.clients import LLMClinicalReasoner
+from app.clients.redacting_openai_client import RedactingOpenAIClient
 from app.core.config import get_settings
 from app.domain.eligibility_criteria import split_eligibility_criteria
 from app.schemas import (
@@ -65,7 +66,7 @@ async def test_openai_strict_mode_accepts_the_assessment_schema() -> None:
     async with AsyncOpenAI(
         api_key=api_key, timeout=settings.OPENAI_TIMEOUT_SECONDS, max_retries=1
     ) as client:
-        result = await LLMClinicalReasoner(client).assess(TRIAL, PATIENT)
+        result = await LLMClinicalReasoner(RedactingOpenAIClient(client)).assess(TRIAL, PATIENT)
 
     assert isinstance(result, TrialClinicalAssessment)
     assert result.clause_evaluations, "the model returned no clause evaluations"
@@ -121,7 +122,9 @@ async def test_an_egfr_negative_patient_is_never_excluded_for_egfr_mutations() -
     async with AsyncOpenAI(
         api_key=api_key, timeout=settings.OPENAI_TIMEOUT_SECONDS, max_retries=1
     ) as client:
-        result = await LLMClinicalReasoner(client).assess(EGFR_TRIAL, EGFR_NEGATIVE_PATIENT)
+        result = await LLMClinicalReasoner(RedactingOpenAIClient(client)).assess(
+            EGFR_TRIAL, EGFR_NEGATIVE_PATIENT
+        )
 
     egfr = [c for c in result.clause_evaluations if c.criterion_id == "E1"]
     assert egfr, "the EGFR exclusion was not answered"
@@ -260,7 +263,7 @@ async def _assess(
     async with AsyncOpenAI(
         api_key=api_key, timeout=settings.OPENAI_TIMEOUT_SECONDS, max_retries=1
     ) as client:
-        return await LLMClinicalReasoner(client).assess(trial, patient)
+        return await LLMClinicalReasoner(RedactingOpenAIClient(client)).assess(trial, patient)
 
 
 def _assert_answer(

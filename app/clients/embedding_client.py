@@ -2,7 +2,9 @@
 
 Embeds any text on purpose: trial documents and patient queries must come from the same model
 and dimensions for their distances to mean anything. What is embedded is decided by the pure
-builders in `app/domain/candidate_trials.py`, never here.
+builders in `app/domain/candidate_trials.py`, never here. Requests go through
+`RedactingOpenAIClient`, so every text is scrubbed of direct identifiers first (US-5.1); a trial
+and a patient are scrubbed the same way, so their vectors stay comparable.
 
 Batches are sent concurrently, at most `max_concurrent_batches` at a time, so embedding a whole
 registry of charts for cohort screening (US-3.3) costs a few round trips rather than one per
@@ -17,9 +19,10 @@ import logging
 import time
 from collections.abc import Sequence
 
-from openai import APIConnectionError, APIResponseValidationError, APIStatusError, AsyncOpenAI
+from openai import APIConnectionError, APIResponseValidationError, APIStatusError
 
 from app.clients.openai_errors import INVALID_RESPONSE, SOURCE_NAME, upstream_failure
+from app.clients.redacting_openai_client import RedactingOpenAIClient
 from app.core.config import get_settings
 from app.core.embeddings import CRITERIA_EMBEDDING_DIMENSIONS
 from app.core.exceptions import ExternalIntegrationError
@@ -37,7 +40,7 @@ class EmbeddingClient:
 
     def __init__(
         self,
-        openai_client: AsyncOpenAI,
+        openai_client: RedactingOpenAIClient,
         *,
         model: str | None = None,
         batch_size: int = EMBEDDING_BATCH_SIZE,
@@ -105,11 +108,8 @@ class EmbeddingClient:
 
     async def _embed_batch(self, batch: Sequence[str]) -> list[list[float]]:
         try:
-            response = await self._client.embeddings.create(
-                model=self._model,
-                input=list(batch),
-                dimensions=CRITERIA_EMBEDDING_DIMENSIONS,
-                encoding_format="float",
+            response = await self._client.create_embeddings(
+                model=self._model, texts=batch, dimensions=CRITERIA_EMBEDDING_DIMENSIONS
             )
         except (APIConnectionError, APIStatusError) as exc:
             raise upstream_failure(exc) from exc

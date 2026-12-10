@@ -16,6 +16,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from app.clients import EmbeddingClient, LLMClinicalReasoner
+from app.clients.redacting_openai_client import RedactingOpenAIClient
 from app.core.dependencies import _get_openai_client
 from app.core.embeddings import CRITERIA_EMBEDDING_DIMENSIONS
 from evals.ctgov_fakes import ScriptedTransport, Step
@@ -163,7 +164,7 @@ def fake_reasoner(transport: ScriptedTransport | KeyedChatTransport) -> LLMClini
         max_retries=0,
         http_client=httpx.AsyncClient(transport=transport.as_mock()),
     )
-    return LLMClinicalReasoner(client, model=TEST_MODEL)
+    return LLMClinicalReasoner(RedactingOpenAIClient(client), model=TEST_MODEL)
 
 
 # --- Synthetic structured-output payloads (what the model returns) ----------------------------
@@ -334,7 +335,7 @@ def fake_embedding_client(
         http_client=httpx.AsyncClient(transport=mock),
     )
     return EmbeddingClient(
-        client,
+        RedactingOpenAIClient(client),
         model=TEST_EMBEDDING_MODEL,
         batch_size=batch_size,
         max_concurrent_batches=max_concurrent_batches,
