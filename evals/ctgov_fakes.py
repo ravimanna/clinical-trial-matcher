@@ -107,7 +107,9 @@ def fake_ctgov_provider(
 ) -> dict[Callable[..., Any], Callable[[], Any]]:
     """Dependency overrides that put a fake ClinicalTrials.gov behind the app, for black-box tests.
 
-    The twin of `evals.openai_fakes.fake_openai_provider`: pass the result to `api_client(...)`,
-    so acceptance tests never name an `app/` symbol. Retry backoff is instant.
+    A real ClinicalTrialsClient runs over the scripted transport with zero-delay retries, so
+    `POST /api/v1/studies/ingest` and anything else that fetches studies use it. Pass the result
+    to `api_client(...)`; acceptance tests then never name an `app/` symbol.
     """
-    return {_get_clinical_trials_client: lambda: fake_ctgov_client(transport, SleepSpy())}
+    client = fake_ctgov_client(transport, SleepSpy())
+    return {_get_clinical_trials_client: lambda: client}
