@@ -27,6 +27,8 @@ PO: refine ─► tester: failing tests ─► developer: make them pass ─► 
 
 All three roles push to one branch per story, `us-n.m`, and the developer opens its only pull request.
 
+Every role command stops twice to explain, briefly and in plain terms: once before its work (the story's scope and decisions, how each criterion will be tested, the design) and once after it (the criteria, which test checks what, one path through the finished code). `/backlog` stops once, with its approval. The aim is that the human reviewer understands each story, not only approves it.
+
 1. **Refine** (`/refine US-n.m`, PO session). Settle every open decision with the human reviewer, until the story meets the *Definition of Ready* in [How to Read These Stories](user-stories.md#how-to-read-these-stories). Mark it `Refined`, then push after the reviewer approves. This is the one gate before work starts: requirements are cheap to change now and costly later.
 2. **Tester goes red** (`/write-tests US-n.m`, tester session). Write the acceptance tests and the story's Acceptance tests block. Each test must fail for the right reason, such as a missing endpoint rather than a broken fixture. Push as soon as that holds. The human reviewer reviews the tests while the developer starts; a test the reviewer changes arrives as one more push.
 3. **Developer goes green** (`/implement US-n.m`, developer session). Work test-first beneath the acceptance tests: a small failing unit or integration test, the least code that passes it, then refactor. Write Implementation & Guardrails, mark the story `Implemented`, and run the verification gates.
