@@ -1,7 +1,7 @@
 {
   "permissions": {
     "deny": [
-      "Edit(/evals/acceptance/**)"
+      "Edit(/@MAIN_CHECKOUT@/evals/acceptance/**)"
     ]
   }
 }

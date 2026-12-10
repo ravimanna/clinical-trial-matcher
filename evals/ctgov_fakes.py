@@ -5,11 +5,13 @@
 All study content is synthetic (fake NCT IDs, `example.org` contacts).
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from app.clients import ClinicalTrialsClient
+from app.core.dependencies import _get_clinical_trials_client
 
 TEST_BASE_URL = "https://ctgov.test/api/v2"
 
@@ -98,3 +100,16 @@ def fake_ctgov_client(transport: ScriptedTransport, sleep_spy: SleepSpy) -> Clin
     """
     http_client = httpx.AsyncClient(transport=transport.as_mock())
     return ClinicalTrialsClient(http_client, base_url=TEST_BASE_URL, sleep_fn=sleep_spy)
+
+
+def fake_ctgov_provider(
+    transport: ScriptedTransport,
+) -> dict[Callable[..., Any], Callable[[], Any]]:
+    """Dependency overrides that put a fake ClinicalTrials.gov behind the app, for black-box tests.
+
+    A real ClinicalTrialsClient runs over the scripted transport with zero-delay retries, so
+    `POST /api/v1/studies/ingest` and anything else that fetches studies use it. Pass the result
+    to `api_client(...)`; acceptance tests then never name an `app/` symbol.
+    """
+    client = fake_ctgov_client(transport, SleepSpy())
+    return {_get_clinical_trials_client: lambda: client}

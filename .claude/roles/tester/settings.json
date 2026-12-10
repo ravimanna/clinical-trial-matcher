@@ -3,7 +3,8 @@
     "deny": [
       "Read(/app/**)",
       "Edit(/app/**)",
-      "Edit(/evals/*.py)",
+      "Edit(/evals/*.*)",
+      "Edit(/evals/data/**)",
       "Edit(/alembic/**)",
       "Edit(/ui/**)",
       "Edit(/scripts/**)",
