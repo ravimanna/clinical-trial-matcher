@@ -287,6 +287,19 @@ async def test_refresh_without_openai_is_502_and_writes_nothing(
     assert await count_rows(db_session, StudyCriteriaEmbedding) == 0
 
 
+async def test_refresh_needs_no_clinical_trials_fake(api_client: ApiClientFactory) -> None:
+    # The refresh never calls ClinicalTrials.gov, so a test app that fakes only the AI provider
+    # must not 500 for want of the lifespan's HTTP client (US-5.1).
+    transport = EmbeddingTransport()
+    embedder = {_get_embedding_client: lambda: fake_embedding_client(transport)}
+
+    async with api_client(embedder) as api:
+        refreshed = await api.post(REFRESH_URL, json={"limit": 5})
+
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json() == {"examined": 0, "refreshed": 0, "pending": 0}
+
+
 @pytest.mark.parametrize("limit", [0, 201])
 async def test_refresh_rejects_out_of_range_limit(api: httpx.AsyncClient, limit: int) -> None:
     response = await api.post(REFRESH_URL, json={"limit": limit})

@@ -5,11 +5,13 @@
 All study content is synthetic (fake NCT IDs, `example.org` contacts).
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from app.clients import ClinicalTrialsClient
+from app.core.dependencies import _get_clinical_trials_client
 
 TEST_BASE_URL = "https://ctgov.test/api/v2"
 
@@ -98,3 +100,14 @@ def fake_ctgov_client(transport: ScriptedTransport, sleep_spy: SleepSpy) -> Clin
     """
     http_client = httpx.AsyncClient(transport=transport.as_mock())
     return ClinicalTrialsClient(http_client, base_url=TEST_BASE_URL, sleep_fn=sleep_spy)
+
+
+def fake_ctgov_provider(
+    transport: ScriptedTransport,
+) -> dict[Callable[..., Any], Callable[[], Any]]:
+    """Dependency overrides that put a fake ClinicalTrials.gov behind the app, for black-box tests.
+
+    The twin of `evals.openai_fakes.fake_openai_provider`: pass the result to `api_client(...)`,
+    so acceptance tests never name an `app/` symbol. Retry backoff is instant.
+    """
+    return {_get_clinical_trials_client: lambda: fake_ctgov_client(transport, SleepSpy())}
