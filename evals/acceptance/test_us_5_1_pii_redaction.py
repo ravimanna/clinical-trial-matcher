@@ -242,10 +242,10 @@ def _counts(events: list[dict[str, Any]], request_kind: str) -> dict[str, int]:
     return {key: sum(e[key] for e in of_kind) for key in COUNT_KEYS}
 
 
-async def _screen(api: httpx.AsyncClient) -> httpx.Response:
+async def _screen(api: httpx.AsyncClient, *, max_candidates: int = 10) -> httpx.Response:
     return await api.post(
         SCREENINGS_URL,
-        json={"nct_id": FEMALE_STUDY_NCT_ID, "max_candidates": 10},
+        json={"nct_id": FEMALE_STUDY_NCT_ID, "max_candidates": max_candidates},
         headers=RECRUITER,
     )
 
@@ -375,7 +375,9 @@ async def test_patient_search_embeds_and_evaluates_only_scrubbed_text(open_api: 
 
 
 # AC2 [Privacy]: the patient text embedded to order a cohort screening is scrubbed. Patients are
-# ordered by similarity only to a trial that has a vector, so the refresh gives it one first.
+# ordered by chart similarity only when more are pending than the cap (US-3.3) and the trial has
+# a vector: six of the core patients pass the female-only study, so a cap of 2 forces ordering,
+# and the refresh gives the trial its vector first.
 async def test_patient_text_embedded_for_cohort_screening_is_scrubbed(
     open_api: OpenApi,
 ) -> None:
@@ -385,9 +387,10 @@ async def test_patient_text_embedded_for_cohort_screening_is_scrubbed(
         refreshed = await api.post(REFRESH_URL, json={"limit": 5})
         assert refreshed.status_code == 200, refreshed.text  # arrangement check
 
-        response = await _screen(api)
+        response = await _screen(api, max_candidates=2)
 
     assert response.status_code == 200, response.text
+    assert response.json()["ranking_applied"] is True  # arrangement check: charts were embedded
     texts = _embedded_texts(embeddings)
     _assert_carry_no_identifier(texts)
     _assert_scrubbed(_mentioning(texts, CHART_MARKER))
