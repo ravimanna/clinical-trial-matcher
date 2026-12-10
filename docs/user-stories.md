@@ -630,6 +630,22 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **AC5** **[Compliance]** What is stored is not redacted: the chart, the evaluated chart rebuilt from the audit ledger, and its integrity check are unchanged. Only what leaves the system is scrubbed. The AI's answer is stored as it was returned, so evidence it quotes may contain a placeholder.
     * **AC6** **[Privacy]** Each redaction is logged with how many items of each kind were removed and which kind of request it was, never the values themselves.
     * **AC7** **[Security]** No code path reaches the AI provider without scrubbing, including features added later.
+  * **Acceptance tests** (`evals/acceptance/test_us_5_1_pii_redaction.py`):
+    * AC1: `test_each_identifier_form_is_replaced_in_the_evaluation_request`, `test_identifiers_in_any_chart_field_are_replaced`, `test_follow_up_for_skipped_criteria_is_scrubbed`, `test_cohort_screening_evaluates_only_scrubbed_text`
+    * AC2: `test_patient_text_embedded_for_candidate_listing_is_scrubbed`, `test_patient_search_embeds_and_evaluates_only_scrubbed_text`, `test_patient_text_embedded_for_cohort_screening_is_scrubbed`, `test_trial_text_embedded_at_ingestion_is_scrubbed`, `test_trial_text_embedded_by_the_refresh_is_scrubbed`
+    * AC3: `test_clinical_values_reach_the_provider_unchanged`
+    * AC4: `test_evaluation_with_identifiers_completes_and_is_stored`, `test_cohort_screening_with_identifiers_completes`
+    * AC5: `test_stored_chart_and_ai_answer_are_kept_as_written`
+    * AC6: `test_redactions_are_logged_as_counts_by_request_kind`, `test_nothing_is_logged_when_nothing_was_found`
+    * AC7: `test_no_request_from_any_endpoint_carries_an_identifier`
+    * Reading: regression guards, green before US-5.1 because nothing refused or altered such charts: both AC4 tests, the AC5 test (it fails if redaction is applied to what is stored) and `test_nothing_is_logged_when_nothing_was_found`. Every other test is red until the scrubber exists.
+    * Reading: identifiers are written into free-text chart fields (condition, biomarker and lab names, medications), and in a trial's eligibility text. Every recognised form in the Contract is tested once. For an MRN only the number or code counts as the identifier; the label may stay beside its placeholder.
+    * Reading: "in its place" is checked as: every request carries the placeholder of each kind present, and no fragment of the identifier (for a phone number, the last seven digits) appears in it.
+    * Reading: AC3 is tested with clinical values interleaved with identifiers, so the values must survive while their neighbours are redacted. The synthetic patient ID is checked in the evaluation request only: the embedded query never carries it (US-3.1).
+    * Reading: AC6 is observed in the app's single-line JSON logs on stdout. The four counts and `pii_request_kind` are on every `pii.redacted` line; counts are summed per request kind, so one line per request or per field both satisfy it.
+    * Reading: AC7 is tested black-box by driving every endpoint that reaches the provider with patient text over one chart carrying all four kinds; trial text is driven by the AC2 ingestion and refresh tests. "Including features added later" cannot be observed through the API; it needs the developer's structural guardrail.
+    * Reading: a cohort screening orders patients by similarity only when the trial has a vector, so `test_patient_text_embedded_for_cohort_screening_is_scrubbed` runs the embedding refresh first.
+    * Reading (open, reported 2026-12-10): three tests fail for the wrong reason until the test infrastructure is fixed. `test_trial_text_embedded_at_ingestion_is_scrubbed` and `test_trial_text_embedded_by_the_refresh_is_scrubbed` need `fake_ctgov_provider(transport)` in `evals/ctgov_fakes.py`, the ClinicalTrials.gov twin of `fake_openai_provider`. `POST /api/v1/studies/embeddings/refresh` returns `500` whenever the provider is installed with `fake_openai_provider`, even on an empty database, which blocks `test_patient_text_embedded_for_cohort_screening_is_scrubbed` and the refresh test.
   * **Contract:**
     * No new endpoints. Redaction is observed at the AI provider: the fake provider (`fake_openai_provider`) records the text of every chat and embedding request it receives.
     * Placeholders: `[REDACTED_SSN]`, `[REDACTED_PHONE]`, `[REDACTED_EMAIL]`, `[REDACTED_MRN]`.
