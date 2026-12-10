@@ -161,6 +161,9 @@ def app_client() -> ApiClientFactory:
     """
     from app.main import create_app  # after env pinning, like the imports above
 
+    def _refuse_live_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected live request under test: {request.url}")
+
     @asynccontextmanager
     async def _client(
         overrides: Mapping[Callable[..., Any], Callable[..., Any]] | None = None,
@@ -168,6 +171,12 @@ def app_client() -> ApiClientFactory:
         setup: Callable[[FastAPI], None] | None = None,
     ) -> AsyncIterator[httpx.AsyncClient]:
         app = create_app()
+        # ASGITransport skips the lifespan, which owns the pooled HTTP client. Stand in for it
+        # with one that refuses every request, so a dependency that merely builds an upstream
+        # client still resolves, and a request a test forgot to fake fails loudly.
+        app.state.http_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(_refuse_live_network)
+        )
         if setup is not None:
             setup(app)
         app.dependency_overrides.update(overrides or {})

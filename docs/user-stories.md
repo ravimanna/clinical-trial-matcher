@@ -618,31 +618,61 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **A rejection disagrees; it does not override.** The AI verdict stands, labelled rejected, with the reviewer's reason. A clinician setting their own verdict would be a second decision path beside the hard rules and the verdict cap (D-1, D-3), so it is a separate story if ever needed ([Deferred Work](#deferred-work)).
 
 * **US-5.1: Automated PII Redaction Guardrail**
-  * **Status:** Refined · **Depends on:** US-2.3, US-3.1 · moved from Phase 5 (2026-12-08): built before US-4.1, its first free-text caller
-  * **As a** Healthcare Security Architect,
+  * **Status:** Implemented · **Depends on:** US-2.3, US-3.1 · moved from Phase 5 (2026-12-08): built before US-4.1, its first free-text caller
+  * **As a** Quality & Regulatory Compliance Officer,
   * **I want** direct identifiers (SSNs, phone numbers, email addresses, MRNs) removed from everything the system sends to the AI provider,
   * **So that** no patient identifier ever leaves the system, whichever feature sends the text and however a chart field was filled in.
   * **Acceptance Criteria:**
-    * **AC1** **[Privacy]** **Given** a chart contains an SSN, phone number, email address or MRN in any field, **when** the patient is evaluated against a trial, **then** the request sent to the AI provider carries a labelled placeholder in its place, and the identifier itself appears nowhere in it.
-    * **AC2** **[Privacy]** The same holds for every other request to the provider: the patient text sent for trial search, and trial text sent for indexing at ingestion.
+    * **AC1** **[Privacy]** **Given** a chart contains an SSN, phone number, email address or MRN in any field, **when** the patient is evaluated against a trial, **then** every request sent to the AI provider for that evaluation, including the follow-up that asks again about skipped criteria, carries a labelled placeholder in its place, and the identifier itself appears nowhere in it.
+    * **AC2** **[Privacy]** The same holds for every other request to the provider: the patient text embedded for a trial search or a candidate-trial listing, the patient text embedded to order a cohort screening, and the trial text embedded at ingestion or by the embedding refresh.
     * **AC3** **[Safety]** Clinical values reach the provider unchanged: lab values and units, scores (ECOG), dates, trial IDs and criterion IDs. Redaction must never alter the clinical facts the AI judges.
     * **AC4** Redaction never blocks: **given** a chart with identifiers, **then** the evaluation completes and is stored as usual.
-    * **AC5** **[Compliance]** What is stored is not redacted: the chart, the evaluated chart rebuilt from the audit ledger, and its integrity check are unchanged. Only what leaves the system is scrubbed.
-    * **AC6** **[Privacy]** Each redaction is logged with how many items of each kind were removed, never the values themselves.
+    * **AC5** **[Compliance]** What is stored is not redacted: the chart, the evaluated chart rebuilt from the audit ledger, and its integrity check are unchanged. Only what leaves the system is scrubbed. The AI's answer is stored as it was returned, so evidence it quotes may contain a placeholder.
+    * **AC6** **[Privacy]** Each redaction is logged with how many items of each kind were removed and which kind of request it was, never the values themselves.
     * **AC7** **[Security]** No code path reaches the AI provider without scrubbing, including features added later.
+  * **Acceptance tests** (`evals/acceptance/test_us_5_1_pii_redaction.py`):
+    * AC1: `test_each_identifier_form_is_replaced_in_the_evaluation_request`, `test_identifiers_in_any_chart_field_are_replaced`, `test_follow_up_for_skipped_criteria_is_scrubbed`, `test_cohort_screening_evaluates_only_scrubbed_text`
+    * AC2: `test_patient_text_embedded_for_candidate_listing_is_scrubbed`, `test_patient_search_embeds_and_evaluates_only_scrubbed_text`, `test_patient_text_embedded_for_cohort_screening_is_scrubbed`, `test_trial_text_embedded_at_ingestion_is_scrubbed`, `test_trial_text_embedded_by_the_refresh_is_scrubbed`
+    * AC3: `test_clinical_values_reach_the_provider_unchanged`
+    * AC4: `test_evaluation_with_identifiers_completes_and_is_stored`, `test_cohort_screening_with_identifiers_completes`
+    * AC5: `test_stored_chart_and_ai_answer_are_kept_as_written`
+    * AC6: `test_redactions_are_logged_as_counts_by_request_kind`, `test_nothing_is_logged_when_nothing_was_found`
+    * AC7: `test_no_request_from_any_endpoint_carries_an_identifier`
+    * Reading: regression guards, green before US-5.1 because nothing refused or altered such charts: both AC4 tests, the AC5 test (it fails if redaction is applied to what is stored) and `test_nothing_is_logged_when_nothing_was_found`. Every other test is red until the scrubber exists.
+    * Reading: identifiers are written into free-text chart fields (condition, biomarker and lab names, medications), and in a trial's eligibility text. Every recognised form in the Contract is tested once. For an MRN only the number or code counts as the identifier; the label may stay beside its placeholder.
+    * Reading: "in its place" is checked as: every request carries the placeholder of each kind present, and no fragment of the identifier (for a phone number, the last seven digits) appears in it.
+    * Reading: AC3 is tested with clinical values interleaved with identifiers, so the values must survive while their neighbours are redacted. The synthetic patient ID is checked in the evaluation request only: the embedded query never carries it (US-3.1).
+    * Reading: AC6 is observed in the app's single-line JSON logs on stdout. The four counts and `pii_request_kind` are on every `pii.redacted` line; counts are summed per request kind, so one line per request or per field both satisfy it.
+    * Reading: AC7 is tested black-box by driving every endpoint that reaches the provider with patient text over one chart carrying all four kinds; trial text is driven by the AC2 ingestion and refresh tests. "Including features added later" cannot be observed through the API; it needs the developer's structural guardrail.
+    * Reading: a cohort screening embeds patient charts only to order its candidates, so only when the trial has a vector and more candidates are pending than `max_candidates` (US-3.3: "beyond the cap, candidates are taken by chart similarity"). `test_patient_text_embedded_for_cohort_screening_is_scrubbed` therefore runs the embedding refresh first and screens with a cap of 2, below the six core patients the female-only study admits, and checks that `ranking_applied` is true. The other screening tests keep a cap of 10, so SYNTH-PT-001 is always shortlisted.
+    * Reading (resolved 2026-12-10): three tests first failed for the wrong reason, because of gaps in the test infrastructure, not the story. `fake_ctgov_provider` was added to `evals/ctgov_fakes.py` (PR #12), and the refresh's `500` under `fake_openai_provider` came from test apps having no HTTP client, since the lifespan does not run; `evals/conftest.py` now provides one.
   * **Contract:**
-    * No new endpoints. Placeholders: `[REDACTED_SSN]`, `[REDACTED_PHONE]`, `[REDACTED_EMAIL]`, `[REDACTED_MRN]`.
-    * Recognised forms: an SSN as `123-45-6789` or `123 45 6789`; a US phone number as `(555) 123-4567`, `555-123-4567`, `555.123.4567` or `+1 555 123 4567`; any email address; an MRN as the token `MRN` followed by `:`, `-`, `#` or a space and a number or code (`MRN: 778899`, `MRN-00123`).
-    * Not redacted, so must pass through unchanged: values such as `eGFR 68.5 mL/min`, `ECOG 1`, `ANC >= 1500/uL`, `2026-01-15`, `NCT09990001`, `I3`, `SYNTH-PT-001`.
-    * Log event `pii.redacted`, with one count per kind (`pii_redacted_ssn`, `pii_redacted_phone`, `pii_redacted_email`, `pii_redacted_mrn`); nothing is logged when nothing was found.
-  * **Implementation & Guardrails (planned):**
-    * **One rule, at the boundary.** A pure scrubber in `app/core/pii_scrubber.py` (in `core/`, because clients may not import `domain/`), applied to the full text of each request as it leaves: a scrubbing wrapper around the clinical reasoner and around the embedding client, built in `app/core/dependencies.py`. This is where the reasoner Protocol is introduced (D-11). A guardrail test asserts that no factory returns an unwrapped provider client.
-    * **Stored data is untouched.** Fingerprints, audit snapshots and the match all use the original chart; only the outbound request is scrubbed.
-    * **AC7 is a code property, not visible through the API.** The developer's guardrail test covers it.
+    * No new endpoints. Redaction is observed at the AI provider: the fake provider (`fake_openai_provider`) records the text of every chat and embedding request it receives.
+    * Placeholders: `[REDACTED_SSN]`, `[REDACTED_PHONE]`, `[REDACTED_EMAIL]`, `[REDACTED_MRN]`.
+    * Recognised forms: an SSN as `123-45-6789` or `123 45 6789`; a US phone number as `(555) 123-4567`, `555-123-4567`, `555.123.4567` or `+1 555 123 4567`; any email address; an MRN as the label `MRN` or `Medical Record Number`, in any letter case, followed by `:`, `-`, `#` or a space and a number or code (`MRN: 778899`, `mrn-00123`, `Medical record number # A55120`).
+    * Not redacted, so must pass through unchanged: values such as `eGFR 68.5 mL/min`, `ECOG 1`, `ANC >= 1500/uL`, `2026-01-15`, `NCT09990001`, `I3`, `SYNTH-PT-001`, and bare digit runs without separators (`123456789`, `5551234567`).
+    * Log event `pii.redacted`, with one count per kind (`pii_redacted_ssn`, `pii_redacted_phone`, `pii_redacted_email`, `pii_redacted_mrn`) and `pii_request_kind` (`clinical_reasoning` or `embedding`); nothing is logged when nothing was found.
+  * **Implementation & Guardrails:**
+    * **One door to the provider.** `RedactingOpenAIClient` (`app/clients/redacting_openai_client.py`) wraps the SDK client and exposes only the two calls the app makes, `parse_chat_completion` over `(role, text)` messages and `create_embeddings` over texts, scrubbing every text before it is sent. `LLMClinicalReasoner` and `EmbeddingClient` take the gateway, not `AsyncOpenAI`, so pyright refuses the raw client; DI builds both on `_get_redacting_openai_client`. Every chat request (the follow-up included) and every embedding path inherits it. *Verified by* `test_every_chat_message_is_scrubbed_before_it_is_sent`, `test_every_embedding_input_is_scrubbed_before_it_is_sent` (`evals/test_redacting_openai_client.py`).
+    * **No other way out (AC7).** `test_only_the_redacting_gateway_reaches_the_ai_provider` scans `app/`: only the gateway may touch the SDK's sending attributes (`chat`, `completions`, `embeddings`, `responses`, `beta`), only it and the composition root may import the SDK client, and no module may import another provider SDK (`langchain_openai`, `anthropic`). It failed on the reasoner and the embedding client before they were moved behind the gateway; negative control `test_unredacted_ai_guardrail_flags_bypasses` (`evals/test_architecture_guardrails.py`).
+    * **The rule is pure, and in `core/`.** `redact_pii` (`app/core/pii_redaction.py`) applies MRN, email, SSN, then phone patterns, so an MRN's or email's digits are never read as a phone number. Clients may not import `domain/`, so the rule sits in `core/` beside `hashing.py`, and does no I/O. Only `+1` counts as a country code, so a score before a number (`ECOG 1 555-123-4567`) keeps its value; an MRN code must hold a digit (`MRN pending` stays). It works on the serialized request, and the JSON stays valid. *Verified by* `test_each_recognised_form_is_replaced_by_its_placeholder`, `test_clinical_values_pass_through_unchanged`, `test_score_beside_a_phone_number_keeps_its_value`, `test_serialized_json_stays_valid_and_keeps_its_clinical_values` (`evals/test_pii_redaction.py`).
+    * **Counts, logged per request.** The gateway logs one `pii.redacted` line per outgoing request that had findings, with the four counts summed over its texts and `pii_request_kind`; never a value. *Verified by* `test_counts_are_per_kind_and_summed_over_every_text`, `test_each_request_logs_counts_by_kind_and_never_the_values`, `test_nothing_is_logged_when_nothing_was_found`.
+    * **Only what leaves is scrubbed.** Charts, the audit ledger, trial text and embedding source digests are untouched; the AI's answer is stored as returned (AC5).
+    * **Test infrastructure.** `app_client` gives every test app the lifespan's HTTP client as one that refuses any request, so a service that only builds a ClinicalTrials.gov client resolves without a fake (the refresh no longer returns `500` under `fake_openai_provider`), and an unfaked request fails loudly. Ingestion is faked with `fake_ctgov_provider` from `main` (PR #12); this branch's copy was dropped in the merge. *Verified by* `test_refresh_needs_no_clinical_trials_fake` (`evals/test_studies_router.py`).
+    * **Accepted limitations.**
+      * Patterns only: names, street addresses, dates of birth and bare digit runs still reach the provider ([Deferred Work](#deferred-work)).
+      * An identifier split across two chart fields (area code in one, number in another) is not recognised, because each field is serialized separately.
+      * The guardrail is a static scan: an SDK reached through `getattr` or a dynamic import would pass it. The gateway's type on the two client constructors is the second line.
+      * Trial vectors stored before this change were embedded from unscrubbed text and stay until their text changes or they are re-embedded; until now only synthetic and public registry data has been embedded.
   * **Decisions** (2026-12-08):
     * **Everything sent to the provider is scrubbed, not only free text.** Chart fields are free-form strings too, and two paths already send chart content out (evaluation and search). Scrubbing at the client boundary covers both, and US-4.1 inherits it.
     * **Four identifiers by pattern.** Names, street addresses and dates of birth need a named-entity model, not patterns, and a date pattern would also catch clinical dates. They are deferred ([Deferred Work](#deferred-work)).
     * **Redact and continue, never refuse.** One stray number must not fail a whole cohort screening; the count is logged instead.
+  * **Decisions** (2026-12-10):
+    * **The persona is the Quality & Regulatory Compliance Officer**, not a new "Healthcare Security Architect": keeping identifiers from a third party is a privacy and compliance duty, and the persona list stays as it is.
+    * **Bare digit runs are not redacted.** A 9- or 10-digit number without separators cannot be told apart from registry or lab numbers, and redacting it could change a clinical fact (AC3). Deferred ([Deferred Work](#deferred-work)).
+    * **MRN labels: `MRN` and `Medical Record Number`, in any letter case.** `MR#` was rejected: "MR" also means mitral regurgitation in clinical text.
+    * **Redactions are logged with the request kind, not audited.** The kind shows where identifiers are coming in. Outbound text is neither a decision nor source data, so an audit entry would add ledger volume without traceability (D-6).
 
 * **US-4.1: Multi-Turn Coordinator Co-Pilot Q&A**
   * **Status:** Planned · **Depends on:** US-5.1 (the coordinator's questions are free text), US-4.2 (so the co-pilot can explain a result's review state). Its criteria are rewritten when it is picked up.
@@ -706,6 +736,7 @@ Work postponed on purpose, each item with the trigger to revisit it and the stor
 | Checking that quoted evidence exists in the chart | Citation-fidelity eval in US-5.3a | US-2.3 |
 | PII scrubber in front of the AI provider | Before free-text notes enter the chart (US-5.1) | US-2.3 |
 | Redacting names, street addresses and dates of birth (needs a named-entity model, not patterns) | Before real charts or free-text notes are used | US-5.1 |
+| Redacting SSNs and phone numbers written as bare digit runs (`123456789`) | A named-entity model is adopted, or such a number is seen in a chart | US-5.1 |
 | Content-addressed criteria table instead of a copy per match | A trial holds thousands of matches, or screening moves to a background job (re-deferred 2026-12-07: at most 50 copies per run) | US-2.4, US-3.3 |
 | Vector index and SQL-side paging | The catalog outgrows in-Python ranking | US-3.1 |
 | Stored patient vectors, refreshed when the chart changes (own table, not audited, as D-6 allows) | The registry reaches a few thousand screening candidates, or US-3.4 shows per-search patient embedding is a bottleneck | US-3.3 |

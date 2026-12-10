@@ -27,6 +27,7 @@ from app.clients.census_gazetteer_client import CensusGazetteerClient
 from app.clients.clinical_trials import ClinicalTrialsClient
 from app.clients.embedding_client import EmbeddingClient
 from app.clients.llm_clinical_reasoner import LLMClinicalReasoner
+from app.clients.redacting_openai_client import RedactingOpenAIClient
 from app.core.config import Settings, get_settings
 from app.core.database import get_db_session
 from app.repositories.audit_log_repository import AuditLogRepository
@@ -83,16 +84,24 @@ def _get_openai_client(request: Request) -> AsyncOpenAI | None:
     return getattr(request.app.state, "openai_client", None)
 
 
-def _get_llm_clinical_reasoner(
+def _get_redacting_openai_client(
     openai_client: Annotated[AsyncOpenAI | None, Depends(_get_openai_client)],
+) -> RedactingOpenAIClient | None:
+    # The only wrapper the raw SDK client is ever handed to (US-5.1): every client that reaches
+    # the AI provider is built on this, so nothing is sent unscrubbed.
+    return RedactingOpenAIClient(openai_client) if openai_client is not None else None
+
+
+def _get_llm_clinical_reasoner(
+    gateway: Annotated[RedactingOpenAIClient | None, Depends(_get_redacting_openai_client)],
 ) -> LLMClinicalReasoner | None:
-    return LLMClinicalReasoner(openai_client) if openai_client is not None else None
+    return LLMClinicalReasoner(gateway) if gateway is not None else None
 
 
 def _get_embedding_client(
-    openai_client: Annotated[AsyncOpenAI | None, Depends(_get_openai_client)],
+    gateway: Annotated[RedactingOpenAIClient | None, Depends(_get_redacting_openai_client)],
 ) -> EmbeddingClient | None:
-    return EmbeddingClient(openai_client) if openai_client is not None else None
+    return EmbeddingClient(gateway) if gateway is not None else None
 
 
 def _get_study_repository(session: DbSessionDep) -> StudyRepository:

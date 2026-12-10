@@ -21,6 +21,9 @@
    their PATIENT_SEEDED / STUDY_INGESTED audit entries (US-2.4). A write that skipped the audit
    would leave no version to reference, so only the audited services may write them. Clinician
    reviews (US-4.2) likewise go only through the service that audits each one.
+8. Redacted AI provider — every text sent to the AI provider is scrubbed of direct identifiers
+   (US-5.1), so only the redacting gateway may call the SDK, and a new feature cannot reach the
+   provider without passing through it.
 """
 
 import ast
@@ -540,3 +543,86 @@ def test_audited_write_guardrail_flags_bypasses(tmp_path: Path) -> None:
         "app/routers/shortcut.py:1 upsert_patient",
         "app/routers/shortcut.py:2 upsert_study",
     ]
+
+
+# --- 8. Redacted AI provider -----------------------------------------------------------------
+
+# Every request to the AI provider must be scrubbed of direct identifiers (US-5.1 AC7), including
+# from features added later. The gateway is the only module that may call the SDK; the
+# composition root may name the SDK client only to construct it and hand it to the gateway.
+AI_GATEWAY = Path("app/clients/redacting_openai_client.py")
+AI_CLIENT_CONSTRUCTORS = frozenset(
+    {AI_GATEWAY, Path("app/core/upstream_clients.py"), Path("app/core/dependencies.py")}
+)
+# Every entry point of the OpenAI SDK client that sends text to the provider.
+AI_SDK_CALL_ATTRIBUTES = frozenset({"chat", "completions", "embeddings", "responses", "beta"})
+AI_SDK_CLIENT_NAMES = frozenset({"AsyncOpenAI", "OpenAI", "AsyncAzureOpenAI", "AzureOpenAI"})
+# Other SDKs that would reach a provider without the gateway.
+AI_SDK_BYPASS_MODULES = ("langchain_openai", "langchain_community.chat_models", "anthropic")
+
+
+def find_unredacted_ai_access(app_root: Path) -> list[str]:
+    """Return `file:line what` for each way to reach the AI provider other than the gateway."""
+    hits: list[str] = []
+    for path in sorted(app_root.rglob("*.py")):
+        relative = path.relative_to(app_root.parent)
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Attribute) and node.attr in AI_SDK_CALL_ATTRIBUTES:
+                if relative != AI_GATEWAY:
+                    hits.append(f"{relative}:{node.lineno} .{node.attr}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.startswith(AI_SDK_BYPASS_MODULES):
+                    hits.append(f"{relative}:{node.lineno} import {node.module}")
+                elif node.module == "openai" and relative not in AI_CLIENT_CONSTRUCTORS:
+                    hits.extend(
+                        f"{relative}:{node.lineno} import {alias.name}"
+                        for alias in node.names
+                        if alias.name in AI_SDK_CLIENT_NAMES
+                    )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    bypass = alias.name.startswith(AI_SDK_BYPASS_MODULES)
+                    sdk = alias.name == "openai" and relative not in AI_CLIENT_CONSTRUCTORS
+                    if bypass or sdk:
+                        hits.append(f"{relative}:{node.lineno} import {alias.name}")
+    return hits
+
+
+def test_only_the_redacting_gateway_reaches_the_ai_provider() -> None:
+    hits = find_unredacted_ai_access(PROJECT_ROOT / "app")
+
+    assert not hits, (
+        "Reach the AI provider only through RedactingOpenAIClient, which scrubs every text "
+        f"before it is sent: {hits}"
+    )
+
+
+def test_unredacted_ai_guardrail_flags_bypasses(tmp_path: Path) -> None:
+    app_root = tmp_path / "app"
+    (app_root / "clients").mkdir(parents=True)
+    (app_root / "core").mkdir()
+    (app_root / "clients" / "redacting_openai_client.py").write_text(
+        "from openai import AsyncOpenAI\n"
+        "await client.chat.completions.parse(m)\n"
+        "await client.embeddings.create(m)\n"
+    )
+    (app_root / "core" / "dependencies.py").write_text("from openai import AsyncOpenAI\n")
+    (app_root / "clients" / "shortcut.py").write_text(
+        "from openai import AsyncOpenAI, APIStatusError\n"
+        "import openai\n"
+        "await client.chat.completions.parse(m)\n"
+        "await client.embeddings.create(m)\n"
+        "await client.responses.create(m)\n"
+        "from langchain_openai import ChatOpenAI\n"
+    )
+
+    # APIStatusError is an exception type, not a way to reach the provider.
+    assert set(find_unredacted_ai_access(app_root)) == {
+        "app/clients/shortcut.py:1 import AsyncOpenAI",
+        "app/clients/shortcut.py:2 import openai",
+        "app/clients/shortcut.py:3 .completions",
+        "app/clients/shortcut.py:3 .chat",
+        "app/clients/shortcut.py:4 .embeddings",
+        "app/clients/shortcut.py:5 .responses",
+        "app/clients/shortcut.py:6 import langchain_openai",
+    }

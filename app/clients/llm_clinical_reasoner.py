@@ -5,6 +5,9 @@ The model answers a fact per clause ("does the chart show what this criterion de
 derives each clause's status from the criterion's direction, and `TrialClinicalAssessment`'s
 validator applies the clinical-safety guardrail, so no unchecked LLM verdict leaves this module.
 
+Requests go through `RedactingOpenAIClient`, so the chart is scrubbed of direct identifiers
+before it leaves (US-5.1); the assessment is stored as the model returned it.
+
 Failures map to the shared OpenAI taxonomy (`app/clients/openai_errors.py`); here an invalid
 response means a refusal, truncation, or output that fails the schema.
 """
@@ -17,14 +20,13 @@ from openai import (
     APIConnectionError,
     APIResponseValidationError,
     APIStatusError,
-    AsyncOpenAI,
     ContentFilterFinishReasonError,
     LengthFinishReasonError,
 )
-from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ValidationError
 
 from app.clients.openai_errors import INVALID_RESPONSE, SOURCE_NAME, upstream_failure
+from app.clients.redacting_openai_client import RedactingOpenAIClient
 from app.core.config import get_settings
 from app.core.exceptions import ExternalIntegrationError
 from app.schemas.eligibility import (
@@ -185,7 +187,7 @@ class _Coverage(BaseModel):
 class LLMClinicalReasoner:
     """Judges a patient chart against a trial's criteria, clause by clause, via OpenAI."""
 
-    def __init__(self, openai_client: AsyncOpenAI, *, model: str | None = None) -> None:
+    def __init__(self, openai_client: RedactingOpenAIClient, *, model: str | None = None) -> None:
         self._client = openai_client
         self._model = model or get_settings().OPENAI_ELIGIBILITY_MODEL
 
@@ -280,14 +282,13 @@ class LLMClinicalReasoner:
     async def _request_assessment(
         self, trial: TrialCriteriaContext, patient: PatientClinicalContext
     ) -> TrialClinicalAssessment:
-        messages: list[ChatCompletionMessageParam] = [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": _build_user_payload(trial, patient)},
-        ]
         try:
-            completion = await self._client.chat.completions.parse(
+            completion = await self._client.parse_chat_completion(
                 model=self._model,
-                messages=messages,
+                messages=[
+                    ("system", _SYSTEM_PROMPT),
+                    ("user", _build_user_payload(trial, patient)),
+                ],
                 response_format=ClinicalAssessmentResponse,
                 temperature=0,
             )
