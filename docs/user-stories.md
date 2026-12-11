@@ -544,9 +544,11 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 
 ---
 
-## Phase 4 (Week 4): Human Sign-Off, PII Scrubber, Coordinator Co-Pilot & MCP Server
-*Focus: Every change checked before it merges, mandatory human sign-off on every AI recommendation, free text scrubbed before it reaches a model, multi-turn coordinator chat, and MCP tool interoperability.*
-*Order (2026-12-08): US-4.0 → US-4.2 → US-5.1 → US-4.1 → US-4.3. Story IDs are identifiers, not positions: they are never renumbered, so existing references keep pointing at the right story. US-4.0 was split out of US-5.3a and US-5.1 moved up from Phase 5.*
+## Phase 4 (Week 4): CI Gate, Human Sign-Off & PII Scrubber *(Implemented)*
+*Focus: Every change checked before it merges, mandatory human sign-off on every AI recommendation, and everything sent to a model scrubbed of identifiers.*
+*Order (2026-12-08): US-4.0 → US-4.2 → US-5.1. Story IDs are identifiers, not positions: they are never renumbered, so existing references keep pointing at the right story. US-4.0 was split out of US-5.3a and US-5.1 moved up from Phase 5. The co-pilot (US-4.1) and MCP server (US-4.3), first planned here, moved to Phase 7 on 2026-12-11.*
+
+**Order of the remaining work (2026-12-11, demo-first):** US-5.2a → US-5.2c → US-5.2d → US-5.2b → US-5.2e → US-5.3b → US-5.2f (Phase 5), then US-5.3a (Phase 6), then US-4.1 → US-4.3 (Phase 7); US-5.4 is deferred. Every workflow a demo needs (patient search, cohort screening, sign-off, the audit trail) already works through the API; the UI, deployed to production, puts it in front of people before the evals, co-pilot and MCP work. To make that possible, the co-pilot chat pane moved from US-5.2a to US-4.1, the local stack and demo video were split out of US-5.3b into US-5.4 and deferred, and US-5.3b now builds the Docker image itself. The two UI stories were split into thin slices, one user action each over an API that already exists, and an audit-trail viewer (US-5.2e) was added; every slice except the demo data controls (US-5.2f) ships before production.
 
 * **US-4.0: Every Change Is Checked on a Clean Machine Before It Merges**
   * **Status:** Implemented · **Enabler** · split out of US-5.3a (2026-12-08)
@@ -674,13 +676,115 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **MRN labels: `MRN` and `Medical Record Number`, in any letter case.** `MR#` was rejected: "MR" also means mitral regurgitation in clinical text.
     * **Redactions are logged with the request kind, not audited.** The kind shows where identifiers are coming in. Outbound text is neither a decision nor source data, so an audit entry would add ledger volume without traceability (D-6).
 
+---
+
+## Phase 5: Demo: Reviewer UI in Production
+*Focus: Put the matching, screening, sign-off and audit workflows that already work through the API in front of a viewer: a reviewer UI built in thin slices, one user action each, deployed live through staging to production. Moved ahead of the evals, co-pilot and MCP server on 2026-12-11 (demo-first).*
+
+* **US-5.2a: Point-of-Care Streamlit Workbench: Patient Search (`Patient -> Trials`)**
+  * **Status:** Planned · 1 open decision · **Depends on:** US-3.4. Its criteria are rewritten when it is picked up.
+  * **As a** Clinical Coordinator,
+  * **I want** a web UI where I pick a synthetic patient, run a trial search, and see the ranked results,
+  * **So that** I can see a patient's realistic trial options at a glance, without calling the API.
+  * **Acceptance Criteria:**
+    * I can choose a registry patient and search; each result shows its verdict, missing-workup count, nearest recruiting sites and review status.
+    * The page shows how many trials passed the hard rules and how many were not evaluated, never implying those are ineligible (US-3.4).
+  * **Decisions** (2026-12-11):
+    * **No co-pilot chat pane in this story.** It needs the co-pilot (US-4.1), which now comes after the demo; US-4.1 adds the pane to this workbench.
+    * **Split into thin slices.** Result detail (US-5.2c), sign-off (US-5.2d) and the demo data controls (US-5.2f, which take over ingestion and editable patient presets) were split out; this story keeps the shell and the search.
+  * **Open Decisions:**
+    1. **Who the UI acts as.** Every clinical call needs `X-Actor-ID` and a role, and there is no real authentication yet, so once the UI is in production anyone who reaches it could act, and sign off, under any name. *Proposed:* choose from a fixed list of synthetic demo users, and state the limitation on screen; real authentication stays out of scope.
+
+* **US-5.2c: Result Detail With Cited Reasoning**
+  * **Status:** Planned · **Depends on:** US-5.2a, US-2.4 · split out of US-5.2a (2026-12-11). Its criteria are rewritten when it is picked up.
+  * **As a** Treating Physician,
+  * **I want to** open a result and see each criterion's status with the chart evidence quoted, the missing workup, and the chart and trial facts as they were evaluated,
+  * **So that** I can check the evidence behind every verdict before I sign off.
+  * **Acceptance Criteria:**
+    * The detail shows every criterion as inclusion or exclusion with its status and quoted evidence, the missing workup, and the chart and trial facts as evaluated (US-2.4).
+    * A stale result, a record that fails its integrity check, and inputs that have changed since evaluation are visibly marked.
+
+* **US-5.2d: Sign-Off From the Workbench**
+  * **Status:** Planned · **Depends on:** US-5.2c, US-4.2 · split out of US-5.2a (2026-12-11). Its criteria are rewritten when it is picked up.
+  * **As a** Treating Physician,
+  * **I want to** accept or reject a result with my reason from its detail, and see its review history,
+  * **So that** no patient is referred on an AI verdict that no clinician has checked, and I can do the check where I read the evidence.
+  * **Acceptance Criteria:**
+    * I can accept or reject with a reason; the result then shows the decision, who made it and when, and the full review history (US-4.2).
+    * A refused review (stale result, re-evaluated since I opened it, role not permitted) is shown with its reason, and nothing changes.
+
+* **US-5.2b: Recruiter Cohort Screening Tab (`Trial -> Patient Cohort`)**
+  * **Status:** Planned · **Depends on:** US-3.3, US-5.2a, US-5.2d. Its criteria are rewritten when it is picked up.
+  * **As a** Clinical Trial Recruiter,
+  * **I want** a dedicated cohort screening tab where I can enter any ingested `NCT ID` and view ranked patient candidates,
+  * **So that** I can build outreach shortlists visually without calling raw REST APIs.
+  * **Acceptance Criteria:**
+    * Tab 2 invokes `POST /api/v1/eligibility/cohort-screenings` (US-3.3) and displays ranked candidates with verdicts, missing lab flags, and nearest recruiting site distances, plus the run counts (not evaluated, failed, ineligible).
+    * I can open a shortlisted candidate in the result detail (US-5.2c) and sign-off (US-5.2d) views.
+  * **Decisions** (2026-12-11):
+    * **The cohort tab reuses the workbench's detail and sign-off views** rather than building its own, so there is one way to read and sign a result.
+
+* **US-5.2e: Audit Trail Viewer With Live Integrity Checks**
+  * **Status:** Planned · **Depends on:** US-1.6, US-5.2a · added (2026-12-11). Its criteria are rewritten when it is picked up.
+  * **As a** Quality & Regulatory Compliance Officer,
+  * **I want to** page through audit entries in the UI, newest first, filtered by entity or action, each showing whether it still passes its integrity check,
+  * **So that** I can show an inspector, or a demo audience, the tamper-evident trail behind every trial, patient, match and review.
+  * **Acceptance Criteria:**
+    * Entries are listed newest first with paging and exact filters, and each shows its live integrity result and which fields its fingerprint covers (US-1.6).
+  * **Decisions** (2026-12-11):
+    * **Added for the demo.** The tamper-evident ledger is much of what sets the product apart, and neither UI story showed it.
+
+* **US-5.3b: AWS Deployment, Staging and Production**
+  * **Status:** Planned · **Depends on:** US-5.2a, US-5.2c, US-5.2d, US-5.2b, US-5.2e · the local stack and demo video split out into US-5.4 (2026-12-11). Its criteria are rewritten when it is picked up.
+  * **As a** Hiring Manager or Stakeholder,
+  * **I want** the product, reviewer UI included, running live on AWS ECS/Fargate, deployed through staging to production from the same image,
+  * **So that** I can evaluate the live product in minutes, and every release is proven in staging before it serves anyone.
+  * **Acceptance Criteria:**
+    * A multi-stage `Dockerfile` builds the `api` (auto-migrating via Alembic) and `ui` images; each image is deployed to staging with synthetic data, migrated and smoke-tested, then promoted unchanged to production (development-process.md, steps 6–7); a readiness check covers database connectivity and migration head (US-0.2a).
+  * **Decisions** (2026-12-11):
+    * **Production comes before the clinical evals (US-5.3a), which follow immediately.** Production serves synthetic data only, every verdict still needs clinician sign-off (US-4.2), and the CI gates (US-4.0) still guard every merge, so the evals arriving one story later is a small risk.
+    * **This story builds the Docker image**, which US-5.4, now deferred, was going to provide.
+    * **Staging and production data are loaded through the API**, so this story does not wait for the demo data controls (US-5.2f).
+
+* **US-5.2f: Demo Data Controls**
+  * **Status:** Planned · **Depends on:** US-1.2, US-2.1a, US-2.1b, US-5.2a · split out of US-5.2a (2026-12-11). Its criteria are rewritten when it is picked up.
+  * **As a** Clinical Informatics Lead,
+  * **I want to** ingest trials, seed or generate synthetic patients, and edit a patient's chart from the UI,
+  * **So that** I can prepare a demo, and show a result going stale when a chart changes, without calling the API.
+  * **Acceptance Criteria:**
+    * Sidebar triggers CT.gov ingestion and loads editable synthetic patient presets; an edited chart is saved as a re-seed of that patient (US-2.1a), so its earlier results turn stale.
+  * **Decisions** (2026-12-11):
+    * **After production, not before.** The deployment loads its data through the API, so the demo needs these controls only for live editing; they follow US-5.3b.
+
+---
+
+## Phase 6: Automated Clinical Evals
+*Focus: Clinical-accuracy and citation evals in CI, guarding the deployed product. CI moved to US-4.0 and the PII scrubber (US-5.1) to Phase 4 (2026-12-08); the deployment moved to Phase 5 (2026-12-11).*
+
+* **US-5.3a: Automated Clinical Evals**
+  * **Status:** Planned · **Depends on:** US-4.0 (CI, split out of this story on 2026-12-08), US-5.3b (the `Dockerfile`)
+  * **As an** AI Engineering Lead,
+  * **I want** automated clinical accuracy and citation evals that run in CI alongside the gates from US-4.0, plus a check that the Docker image from US-5.3b builds,
+  * **So that** regressions in the model's clinical reasoning are caught automatically before they are deployed.
+  * **Acceptance Criteria:**
+    * The CI pipeline from US-4.0 also runs the clinical accuracy and citation evals, and verifies the `docker build` of the `Dockerfile` from US-5.3b.
+  * **Notes:** The clinical accuracy evals start from the known-hard set in US-2.3 (Decisions, 2026-12-07; `KNOWN_HARD_CASES`). Whole-trial cases replay a live screening from a fixture (`evals/data/whole_trial_*.json`, `test_whole_trial_known_hard_case`), because some misreadings appear only when the model sees a trial's full criteria and title. Live model calls stay out of the per-push run unless a key and budget are provided for CI.
+
+---
+
+## Phase 7: Coordinator Co-Pilot & MCP Server
+*Focus: Multi-turn coordinator chat on top of the workbench, and MCP tool interoperability. Moved from Phase 4 on 2026-12-11, after the demo.*
+
 * **US-4.1: Multi-Turn Coordinator Co-Pilot Q&A**
-  * **Status:** Planned · **Depends on:** US-5.1 (the coordinator's questions are free text), US-4.2 (so the co-pilot can explain a result's review state). Its criteria are rewritten when it is picked up.
+  * **Status:** Planned · **Depends on:** US-5.1 (the coordinator's questions are free text), US-4.2 (so the co-pilot can explain a result's review state), US-5.2a (the co-pilot's chat pane is added to the workbench). Its criteria are rewritten when it is picked up.
   * **As a** Clinical Trial Coordinator,
   * **I want to** ask follow-up questions about why a patient met or failed specific protocol rules within the same session,
   * **So that** I can clarify borderline clinical edge cases before consulting the principal investigator.
   * **Acceptance Criteria:**
     * LangGraph persists thread state and message history in PostgreSQL via `AsyncPostgresSaver` keyed by `thread_id`.
+    * The workbench (US-5.2a) gains a chat pane backed by the conversation's `thread_id`.
+  * **Decisions** (2026-12-11):
+    * **This story adds the chat pane to the workbench**, moved here from US-5.2a so that the demo does not wait for the co-pilot.
 
 * **US-4.3: Model Context Protocol (MCP) Tool Server**
   * **As an** Enterprise AI Platform Architect,
@@ -691,38 +795,18 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 
 ---
 
-## Phase 5 (Weeks 5–6): Two-Pane Streamlit UI, Automated Clinical Evals & Cloud Deployment
-*Focus: Multi-mode reviewer UI, automated clinical evals, Docker/AWS deployment, and 90-second portfolio demo. CI moved to US-4.0 and the PII scrubber (US-5.1) to Phase 4 (2026-12-08).*
+## Deferred Stories
+*Stories postponed on purpose (2026-12-11). Each keeps its ID; its trigger is in [Deferred Work](#deferred-work).*
 
-* **US-5.2a: Point-of-Care Streamlit Workbench (`Patient -> Trials`)**
-  * **As a** Clinical Trial Coordinator,
-  * **I want** a two-pane web UI with cited trial verdicts, nearest recruiting sites, a multi-turn Co-Pilot chat pane, and a 21 CFR Part 11 sign-off form,
-  * **So that** I can evaluate patients, ask clarifying questions, and commit audited referral approvals in one screen.
-  * **Acceptance Criteria:**
-    * Sidebar triggers CT.gov ingestion and loads editable synthetic patient presets; Left Pane renders cited criteria and HITL sign-off; Right Pane runs persistent multi-turn chat backed by `thread_id`.
-
-* **US-5.2b: Recruiter Cohort Screening Tab (`Trial -> Patient Cohort`)**
-  * **As a** Clinical Trial Recruiter,
-  * **I want** a dedicated cohort screening tab where I can enter any ingested `NCT ID` and view ranked patient candidates,
-  * **So that** I can build outreach shortlists visually without calling raw REST APIs.
-  * **Acceptance Criteria:**
-    * Tab 2 invokes `POST /api/v1/eligibility/cohort-screenings` (US-3.3) and displays ranked candidates with verdicts, missing lab flags, and nearest recruiting site distances.
-
-* **US-5.3a: Automated Clinical Evals**
-  * **Status:** Planned · **Depends on:** US-4.0 (CI, split out of this story on 2026-12-08)
-  * **As an** AI Engineering Lead,
-  * **I want** automated clinical accuracy and citation evals that run in CI alongside the gates from US-4.0, plus a Docker build check once US-5.3b adds the image,
-  * **So that** regressions in the model's clinical reasoning are caught automatically before deployment.
-  * **Acceptance Criteria:**
-    * The CI pipeline from US-4.0 also runs the clinical accuracy and citation evals, and verifies the `docker build` once US-5.3b provides a `Dockerfile`.
-  * **Notes:** The clinical accuracy evals start from the known-hard set in US-2.3 (Decisions, 2026-12-07; `KNOWN_HARD_CASES`). Whole-trial cases replay a live screening from a fixture (`evals/data/whole_trial_*.json`, `test_whole_trial_known_hard_case`), because some misreadings appear only when the model sees a trial's full criteria and title. Live model calls stay out of the per-push run unless a key and budget are provided for CI.
-
-* **US-5.3b: Full-Stack Dockerization, AWS Deployment & 90-Second Demo**
+* **US-5.4: One-Command Demo Stack and 90-Second Walkthrough**
+  * **Status:** Planned · Deferred (2026-12-11) · **Depends on:** US-5.3b (its Docker image) · split out of US-5.3b (2026-12-11). Its criteria are rewritten when it is picked up.
   * **As a** Hiring Manager or Stakeholder,
-  * **I want** a single-command Docker Compose stack, a live AWS ECS/Fargate deployment, and a 90-second video walkthrough linked in `README.md`,
-  * **So that** I can evaluate the architecture and live product in minutes.
+  * **I want** the whole product (database, API and UI) started on my machine with one command, loaded with synthetic demo data, and a 90-second video walkthrough linked from `README.md`,
+  * **So that** I can see the product work end to end in minutes, without cloud access.
   * **Acceptance Criteria:**
-    * Multi-stage `Dockerfile` and `docker-compose.yml` launch `db`, `api` (auto-migrating via Alembic), and `ui` cleanly, and `README.md` features the Mermaid diagram, CI badge, and 90-second demo video (`docs/demo_script.md`).
+    * `docker-compose.yml` launches `db`, `api` (auto-migrating via Alembic) and `ui` from the US-5.3b image; one documented step loads the synthetic patients and a set of ingested trials; `README.md` features the Mermaid diagram, CI badge, and 90-second demo video (`docs/demo_script.md`).
+  * **Decisions** (2026-12-11):
+    * **Deferred in favour of a production deployment (US-5.3b).** The live product is the demo; a local stack and recorded walkthrough wait until someone needs them.
 
 ---
 
@@ -744,5 +828,6 @@ Work postponed on purpose, each item with the trigger to revisit it and the stor
 | Geocoding patients who have a zip code but no coordinates | Never by an outside service: it would send patient location | US-3.2 |
 | `INSERT … ON CONFLICT` for concurrent facility upserts | Ingestion runs concurrently (O-1) | US-1.3 |
 | Readiness probe (database connectivity and migration head) | Deployment (US-5.3b) | US-0.2a |
+| One-command local demo stack, demo-data step and 90-second video (US-5.4) | Someone needs to run the product without cloud access, or a recorded walkthrough is wanted | US-5.4, US-5.3b |
 | Physician co-signature of a coordinator's acceptance | Real authentication replaces the actor headers, or a clinical reviewer asks for it | US-4.2 |
 | A clinician overriding the AI verdict, as its own story with its own safety rules | Reviewers need to record a different verdict, not only disagree | US-4.2 |
