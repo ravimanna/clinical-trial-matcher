@@ -87,10 +87,10 @@ New to the codebase? The [code tour](code-tour.md) follows one eligibility evalu
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,ui]"
 ```
 
-Or, with [uv](https://docs.astral.sh/uv/) and the committed lock file: `uv sync --extra dev`.
+Or, with [uv](https://docs.astral.sh/uv/) and the committed lock file: `uv sync --extra dev --extra ui`. The `ui` extra is the Streamlit reviewer UI; the API runs without it.
 
 ### 2. Configure
 

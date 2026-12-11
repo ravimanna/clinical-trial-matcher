@@ -682,18 +682,72 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 *Focus: Put the matching, screening, sign-off and audit workflows that already work through the API in front of a viewer: a reviewer UI built in thin slices, one user action each, deployed live through staging to production. Moved ahead of the evals, co-pilot and MCP server on 2026-12-11 (demo-first).*
 
 * **US-5.2a: Point-of-Care Streamlit Workbench: Patient Search (`Patient -> Trials`)**
-  * **Status:** Planned · 1 open decision · **Depends on:** US-3.4. Its criteria are rewritten when it is picked up.
+  * **Status:** Implemented · **Depends on:** US-3.4, US-2.1a
   * **As a** Clinical Coordinator,
   * **I want** a web UI where I pick a synthetic patient, run a trial search, and see the ranked results,
   * **So that** I can see a patient's realistic trial options at a glance, without calling the API.
   * **Acceptance Criteria:**
-    * I can choose a registry patient and search; each result shows its verdict, missing-workup count, nearest recruiting sites and review status.
-    * The page shows how many trials passed the hard rules and how many were not evaluated, never implying those are ineligible (US-3.4).
+    * **AC1** **Given** the registry holds patients, **when** I choose a patient, the number of trials to evaluate and a radius, and search, **then** each result shows its trial, verdict, missing-workup items, nearest recruiting sites and review status (US-3.4).
+    * **AC2** **[Compliance]** Every search the page runs is attributed to the demo user I chose from a fixed list, with that user's role, and is audited under that identity. There is no way to search without choosing one, or to type in a different name.
+    * **AC3** **[Safety]** The page shows how many trials passed the hard rules, how many were evaluated, how many were not yet evaluated, how many were ineligible and how many failed. Trials beyond the requested number are described as not yet evaluated, never as ineligible or as having no match.
+    * **AC4** **[Safety]** Results appear in the order the search returned them (verdict, then fewest missing-workup items, then relevance). The page offers no way to re-sort them, and never shows the model's self-reported confidence.
+    * **AC5** **[Safety]** Every result shows its review status. A result no clinician has reviewed reads as pending clinician review, and no result is presented as approved for referral unless it has been accepted.
+    * **AC6** **[Safety]** Distances are labelled as straight-line miles. A site whose distance is unknown is shown and flagged. **Given** the patient has no recorded location, **then** every result is still shown and the page says the patient's location is unknown (US-3.2, D-2).
+    * **AC7** **Given** one trial's evaluation fails, **then** that trial is shown as failed and the other results are still shown.
+    * **AC8** **Given** the search is refused or the service fails or cannot be reached, **then** the page shows a plain message, with the request ID when there is one, and never the raw response body or a stack trace.
+    * **AC9** **Given** a search is running, **then** the page shows that it is running and waits for it up to the longest search the API allows, without timing out; pressing search again does not start a second search.
+    * **AC10** **[Privacy]** The page never shows the patient's location.
+    * **AC11** **[Security]** The UI reaches the system only through the HTTP API: it has no database or AI provider access and uses no application code directly.
+    * **AC12** Every page carries a notice that the data are synthetic and not for clinical use, and that demo identities are not authenticated.
+    * **AC13** **Given** the registry holds no patients, **then** the page says so and offers no search.
+  * **Acceptance tests** (`evals/acceptance/test_us_5_2a_patient_search.py`):
+    * AC1: `test_each_result_shows_trial_verdict_missing_workup_sites_and_review_status`, `test_patient_picker_lists_every_registry_patient`, `test_chosen_number_of_trials_and_radius_are_searched_with`, `test_search_settings_start_at_the_contract_defaults`
+    * AC2: `test_search_is_audited_under_the_chosen_demo_user`, `test_search_runs_as_the_demo_coordinator_by_default`, `test_identity_comes_only_from_the_fixed_demo_user_list`
+    * AC3: `test_page_shows_each_count_of_the_search`, `test_unevaluated_trials_never_read_as_ineligible_or_no_match`
+    * AC4: `test_results_keep_the_order_the_search_returned`, `test_results_cannot_be_re_sorted`, `test_model_confidence_is_never_shown`
+    * AC5: `test_unreviewed_results_read_as_pending_clinician_review`, `test_reviewed_results_show_the_clinicians_decision`
+    * AC6: `test_site_distances_are_straight_line_and_unknown_ones_are_flagged`, `test_patient_without_a_location_gets_every_result_and_a_warning`, `test_patient_with_a_location_gets_no_location_warning`
+    * AC7: `test_failed_trial_is_marked_and_the_others_are_still_shown`
+    * AC8: `test_failed_search_shows_a_plain_message_with_the_request_id`, `test_unreachable_api_shows_a_plain_message`
+    * AC9: not observable headlessly: an `AppTest` run shows only the finished page, so the running state, the second press and the 10-minute request timeout are left to the developer's tests.
+    * AC10: `test_page_never_shows_the_patient_location`
+    * AC11: not observable through the API: it is a property of the UI's code (no imports of `app`, a database driver or the AI provider SDK), verified by the developer's guardrail test.
+    * AC12: `test_notice_is_shown_before_and_after_a_search`, `test_notice_is_shown_on_error_and_empty_pages`
+    * AC13: `test_empty_registry_says_so_and_offers_no_search`
+    * Reading: "no way to re-sort" (AC4) means the results are a static `st.table`; a `st.dataframe` lets the user sort by clicking a column header, which a headless test cannot see.
+    * Reading: the API lists only measured sites and counts the unmeasured ones per trial, so "distance unknown" (AC6) is accepted anywhere in that trial's sites cell.
+    * Reading: the page's inputs are valid by construction, so a refusal cannot be provoked through it; AC8's error path is tested with a real `500` ProblemDetails (the AI provider factory overridden to raise), which reaches the page the same way a refusal does. "Cannot be reached" is tested at page load with `AppTest.from_file` and `API_BASE_URL` set to a closed local port, because the fixture always reaches the in-process app.
+    * Reading: "Evaluated" counts stored evaluations as the API does, so a failed trial counts under "Failed" only.
+    * Reading: `workbench(overrides)` returns an `AppTest` not yet run; tests run it with `await asyncio.to_thread(at.run, timeout=…)` so the test's event loop stays free to serve the in-process app and its database session.
+    * Reading: relevance comes from the keyword embedding fake (`evals/openai_fakes.py`); trials with extra unrelated conditions rank lower, which decides which trial is "not yet evaluated".
+  * **Contract:**
+    * **Page.** `ui/workbench.py`, started with `streamlit run ui/workbench.py`. It reads the API's address from `API_BASE_URL` (default `http://localhost:8000`).
+    * **API calls.** `GET /api/v1/patients` (every page, newest first) fills the patient picker. `POST /api/v1/eligibility/patient-searches` (US-3.4) runs the search with the chosen patient, number of trials and radius, sending `X-Actor-ID` and `X-Actor-Role` of the chosen demo user. Its request timeout is at least 10 minutes, above the longest search at the cap of 50 (about 7 minutes).
+    * **Demo users.** `demo-coordinator` (`COORDINATOR`, shown as "Demo Coordinator") and `demo-physician` (`PHYSICIAN`, shown as "Demo Physician"); the coordinator is selected first.
+    * **Widgets** (Streamlit keys): `actor` (select box of the demo users), `patient` (select box of patient IDs), `max_trials` (number input, default 10, 1–50), `radius_miles` (number input, default the API's default radius), `search` (button, disabled while a search runs and when the registry is empty).
+    * **Counts.** Metrics labelled "Passed hard rules", "Evaluated", "Not yet evaluated", "Ineligible (not listed)" and "Failed". The page never uses the word "ineligible" except for the count of ineligible verdicts.
+    * **Results.** One table, rows in the API's order, columns: "NCT ID", "Title", "Verdict", "Missing workup", "Nearest recruiting sites (straight-line miles)", "Review status". A site without a distance reads "distance unknown". Review status reads "Pending clinician review", "Accepted by clinician" or "Rejected by clinician". Failed trials are listed below the table by NCT ID, each marked "evaluation failed".
+    * **Messages.** Patient without a location: a warning containing "Patient location unknown". Errors: an error message carrying the ProblemDetails `title` and `detail` and "Request ID: <request_id>"; an unreachable API: "The matching service could not be reached." Empty registry: "No patients in the registry." Notice on every page: "Synthetic data only, not for clinical use. Demo identities are not authenticated."
+    * **Test seam.** A `workbench` fixture factory in `evals/conftest.py`, provided by the developer in this story, returns a Streamlit `AppTest` of `ui/workbench.py` whose API calls reach the in-process app on the test database. It takes the same overrides as `api_client`, so `fake_openai_provider(...)` works unchanged.
+  * **Implementation & Guardrails:**
+    * **A page script over three tested modules.** `ui/workbench.py` holds only layout and Streamlit calls. Its wording lives in `ui/views/patient_search.py` (pure): verdict and review-status labels, the sites cell, rows in the API's order without confidence, the five counts, the failed-trial and not-yet-evaluated messages. An unknown review status reads "Review status unknown", never accepted. "Evaluated" is `evaluated_count`, the tester's reading. Changing any choice clears the shown result, so a result is never shown under another patient or user. *Verified by* `evals/test_views_patient_search.py`, e.g. `test_counts_follow_the_api_with_evaluated_as_new_evaluations_only`, `test_rows_never_carry_the_model_confidence`, `test_an_unknown_review_status_is_never_presented_as_accepted`.
+    * **One way in: the HTTP API (AC11).** `ui/api/matching_api.py` (`MatchingApi`, sync httpx) makes the two calls, sends the chosen `DemoUser`'s actor headers (`ui/demo_user.py`), and maps every failure to one sentence (`ui/api/matching_api_errors.py`): a ProblemDetails error shows its title, detail and request ID, any other body is never shown, and a transport error reads "could not be reached". The page's limits are constants mirrored from the API and checked against its OpenAPI document. `test_ui_reaches_the_system_only_through_the_http_api` scans `ui/` for imports of `app`, database drivers and AI SDKs; negative control `test_ui_boundary_guardrail_flags_app_database_and_ai_imports` (`evals/test_architecture_guardrails.py`). *Verified by* `evals/test_matching_api.py`, e.g. `test_search_sends_the_choices_as_the_chosen_demo_user`, `test_an_unexpected_error_body_is_never_shown`, `test_search_limits_mirror_the_api`.
+    * **One search at a time, waited for (AC9).** The search button's callback records a `PendingSearch` (`ui/pending_search.py`) unless one is already running. The page disables every input while it runs, shows a spinner, runs it with a 10-minute read timeout (`SEARCH_TIMEOUT_SECONDS`), then clears it in `finally` and reruns. *Verified by* `test_pressing_search_again_while_one_runs_starts_nothing`, `test_search_waits_for_the_longest_search_the_api_allows`, `test_a_search_that_outlasts_the_timeout_says_so`.
+    * **Two folders, imported from `ui/` as Streamlit runs them.** The API client is in `ui/api/` and the screen's wording in `ui/views/`; the page and its helpers (`demo_user.py`, `pending_search.py`) stay at the top. Modules import from `ui/` as the root (`from api.matching_api import MatchingApi`), because the script's folder is on `sys.path`; `pyproject.toml` adds `ui` to pytest's `pythonpath`, pyright's `extraPaths` and ruff's `src`, so tests patch the very module the page uses. The shared client comes from `api.matching_api.connect()` (`@st.cache_resource`, one per API address).
+    * **Test infrastructure.** The `workbench` fixture builds one in-process app on `db_session` (app construction now shared with `app_client`), replaces `api.matching_api.connect` for the page's own address only, and bridges the page's sync calls onto the test's event loop (`_EventLoopBridge`). A page pointed elsewhere gets the real client, which `test_unreachable_api_shows_a_plain_message` relies on.
+    * **Accepted limitations.**
+      * The disabled button and spinner are wired in the page script and checked only by review: `AppTest` shows the finished page, so tests cover the in-flight rule, not its rendering.
+      * Reloading the browser during a search opens a new page session that does not see that search's answer. The request still completes and stores its evaluations, so searching again reuses them.
+      * "Patient location unknown" is read from the results' `nearest_site_status`, so a search that lists no results cannot show it.
+      * Table cells render Markdown (`st.table`), so a registry title containing Markdown characters may display formatted.
+      * Streamlit and its agent skills come from the `ui` extra; the skills are links into each worktree's `.venv`, installed by `scripts/setup-role-worktree.sh`.
   * **Decisions** (2026-12-11):
     * **No co-pilot chat pane in this story.** It needs the co-pilot (US-4.1), which now comes after the demo; US-4.1 adds the pane to this workbench.
     * **Split into thin slices.** Result detail (US-5.2c), sign-off (US-5.2d) and the demo data controls (US-5.2f, which take over ingestion and editable patient presets) were split out; this story keeps the shell and the search.
-  * **Open Decisions:**
-    1. **Who the UI acts as.** Every clinical call needs `X-Actor-ID` and a role, and there is no real authentication yet, so once the UI is in production anyone who reaches it could act, and sign off, under any name. *Proposed:* choose from a fixed list of synthetic demo users, and state the limitation on screen; real authentication stays out of scope.
+    * **The UI acts as one of a fixed list of synthetic demo users**, with the limitation stated on screen. Free-text names were rejected because anyone could write a real person's name into the audit ledger; a single hard-coded coordinator, because sign-off (US-5.2d) needs a physician. Real authentication is deferred ([Deferred Work](#deferred-work)).
+    * **Acceptance tests drive the page headlessly against the real API in-process**, with the fake AI provider. A faked API was rejected because it can drift from the real responses unnoticed; a real browser, because it is slow and heavy in CI. The developer provides the `workbench` fixture, so the tester's tests fail on the missing page or fixture until this story is built.
+    * **Only the number of trials and the radius are exposed.** The recruiting-only filter and paging stay out of this thin slice.
+    * **The UI waits for the longest search the API allows** rather than setting a lower cap of its own: the cap is the API's to set (D-13).
 
 * **US-5.2c: Result Detail With Cited Reasoning**
   * **Status:** Planned · **Depends on:** US-5.2a, US-2.4 · split out of US-5.2a (2026-12-11). Its criteria are rewritten when it is picked up.
@@ -831,3 +885,4 @@ Work postponed on purpose, each item with the trigger to revisit it and the stor
 | One-command local demo stack, demo-data step and 90-second video (US-5.4) | Someone needs to run the product without cloud access, or a recorded walkthrough is wanted | US-5.4, US-5.3b |
 | Physician co-signature of a coordinator's acceptance | Real authentication replaces the actor headers, or a clinical reviewer asks for it | US-4.2 |
 | A clinician overriding the AI verdict, as its own story with its own safety rules | Reviewers need to record a different verdict, not only disagree | US-4.2 |
+| Real authentication in place of the UI's fixed demo users and the actor headers | Before any non-synthetic data, or before the production UI is opened beyond invited viewers | US-5.2a, US-4.2 |

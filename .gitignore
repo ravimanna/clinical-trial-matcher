@@ -27,3 +27,8 @@ htmlcov/
 # Per-session Claude Code role settings (docs/development-process.md)
 .claude/settings.local.json
 CLAUDE.local.md
+
+# Streamlit agent skills: symlinks into the local .venv, installed by `streamlit skills`
+# (docs.streamlit.io/develop/concepts/ai-agents/coding-agents)
+.agents/skills/developing-with-streamlit
+.claude/skills/developing-with-streamlit

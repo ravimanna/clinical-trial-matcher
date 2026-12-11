@@ -24,6 +24,9 @@ dev = [
     "ruff>=0.17",
     "pyright>=1.1.414",
 ]
+ui = [
+    "streamlit>=1.68.0",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -34,6 +37,8 @@ packages = ["app"]
 
 [tool.ruff]
 line-length = 100
+# ui/ modules import from ui/ as the root (`from api.matching_api import ...`), as Streamlit does.
+src = [".", "ui"]
 target-version = "py311"
 
 [tool.ruff.lint]
@@ -56,10 +61,14 @@ pythonVersion = "3.11"
 typeCheckingMode = "standard"
 venvPath = "."
 venv = ".venv"
-include = ["app", "evals", "alembic"]
+include = ["app", "evals", "alembic", "ui"]
+extraPaths = ["ui"]
 
 [tool.pytest.ini_options]
 testpaths = ["evals"]
+# The Streamlit UI imports its modules from ui/ as the root; tests import them the same way,
+# so a test patches the very module object the page uses.
+pythonpath = ["ui"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 # Live tests call real external APIs; they never run by default. Opt in with `pytest -m live`.
