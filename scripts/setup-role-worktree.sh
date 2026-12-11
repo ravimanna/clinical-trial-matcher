@@ -4,7 +4,8 @@
 # (../<repo>-<role>). The role's templates in .claude/roles/<role>/ are copied in as the
 # untracked CLAUDE.local.md and .claude/settings.local.json (filling in @MAIN_CHECKOUT@), and
 # .env is the main checkout's with the tester's own database name, so the tester's and
-# developer's suites never collide.
+# developer's suites never collide. It also links the Streamlit agent skills, which point into the
+# worktree's own .venv, so re-run it after a Streamlit upgrade.
 # Safe to re-run: it refreshes an existing worktree's rules.
 set -euo pipefail
 
@@ -41,5 +42,5 @@ if [ "$target" != "$main" ]; then
   fi
 fi
 
-(cd "$target" && uv sync --quiet --extra dev)
+(cd "$target" && uv sync --quiet --extra dev --extra ui && uv run --quiet streamlit skills --yes >/dev/null)
 echo "$role session ready in $target"

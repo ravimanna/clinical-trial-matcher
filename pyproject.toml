@@ -24,6 +24,9 @@ dev = [
     "ruff>=0.17",
     "pyright>=1.1.414",
 ]
+ui = [
+    "streamlit>=1.68.0",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -46,7 +46,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install locked dependencies
-        run: uv sync --locked --extra dev
+        run: uv sync --locked --extra dev --extra ui
 
       - name: Lint
         run: uv run ruff check .
