@@ -74,12 +74,12 @@ svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#ea
       <path class="e" d="M360 256V288" marker-end="url(#arw)"/>
       <path class="e" d="M360 336V394" marker-end="url(#arw)"/>
       <path class="e" d="M920 290V394" marker-end="url(#arw)"/>
-      <!-- services invoke the graph -->
+      <!-- services invoke the co-pilot graph -->
       <path class="e" d="M620 566V598" marker-end="url(#arw)"/>
       <!-- services use repositories & clients directly -->
       <path class="e" d="M80 566V778" marker-end="url(#arw)"/>
       <text class="note" transform="translate(98 672) rotate(-90)" text-anchor="middle">direct reads, writes &amp; ingestion</text>
-      <!-- agent nodes use repositories & clients -->
+      <!-- the co-pilot uses repositories & clients -->
       <path class="e" d="M535 740V778" marker-end="url(#arw)"/>
       <!-- agent checkpointing -->
       <path class="e gate" d="M615 744V902H730V952" marker-start="url(#arw-g)" marker-end="url(#arw-g)"/>
@@ -91,12 +91,6 @@ svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#ea
       <!-- clients to external APIs -->
       <path class="e" d="M750 818V760H1178" marker-end="url(#arw)"/>
       <path class="e" d="M1080 843H1178" marker-end="url(#arw)"/>
-      <!-- agent chain -->
-      <path class="e" d="M290 670H308" marker-end="url(#arw)"/>
-      <path class="e" d="M440 670H458" marker-end="url(#arw)"/>
-      <path class="e" d="M610 670H628" marker-end="url(#arw)"/>
-      <path class="e gate" d="M760 670H778" marker-end="url(#arw-g)"/>
-      <path class="e gate" d="M940 670H958" marker-end="url(#arw-g)"/>
     </g>
 
 
@@ -106,7 +100,7 @@ svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#ea
       <text class="g-title" x="34" y="183">FastAPI edge · app/core + app/routers</text>
       <text class="g-title" x="754" y="183">MCP server · app/mcp_server.py</text>
       <text class="g-title" x="34" y="409">Application services · app/services</text>
-      <text class="g-title" x="154" y="613">LangGraph agent · app/agents · matching, Co-Pilot &amp; HITL</text>
+      <text class="g-title" x="154" y="613">LangGraph agent · app/agents · Co-Pilot (planned)</text>
       <text class="g-title" x="34" y="793">Repositories &amp; clients · app/repositories + app/clients</text>
       <text class="g-title" x="34" y="928">PostgreSQL 16 + pgvector · Alembic-managed</text>
       <text class="g-title" x="1174" y="713">External APIs</text>
@@ -145,25 +139,29 @@ svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#ea
 
     <!-- ===== Nodes: services ===== -->
     <g>
-      <rect class="n" x="40" y="436" width="196" height="50" rx="4"/>
-      <text class="nt" x="138" y="452">StudyService</text>
-      <text class="ns" x="138" y="470">ingest · MDM · catalog</text>
+      <rect class="n" x="40" y="436" width="165" height="50" rx="4"/>
+      <text class="nt" x="122.5" y="452">StudyService</text>
+      <text class="ns" x="122.5" y="470">ingest · MDM · catalog</text>
 
-      <rect class="n" x="251" y="436" width="196" height="50" rx="4"/>
-      <text class="nt" x="349" y="452">SyntheticPatientService</text>
-      <text class="ns" x="349" y="470">seed · generate · browse</text>
+      <rect class="n" x="215" y="436" width="165" height="50" rx="4"/>
+      <text class="nt" x="297.5" y="452">SyntheticPatientService</text>
+      <text class="ns" x="297.5" y="470">seed · generate · browse</text>
 
-      <rect class="n" x="462" y="436" width="196" height="50" rx="4"/>
-      <text class="nt" x="560" y="452">EligibilityService</text>
-      <text class="ns" x="560" y="470">pre-filter → LLM verdict</text>
+      <rect class="n" x="390" y="436" width="165" height="50" rx="4"/>
+      <text class="nt" x="472.5" y="452">EligibilityService</text>
+      <text class="ns" x="472.5" y="470">pre-filter → LLM verdict</text>
 
-      <rect class="n" x="673" y="436" width="196" height="50" rx="4"/>
-      <text class="nt" x="771" y="452">MatchingService</text>
-      <text class="ns" x="771" y="470">hybrid RAG · cohort screen</text>
+      <rect class="n" x="565" y="436" width="165" height="50" rx="4"/>
+      <text class="nt" x="647.5" y="452">MatchingService</text>
+      <text class="ns" x="647.5" y="470">hybrid RAG · cohorts</text>
 
-      <rect class="n gate" x="884" y="436" width="196" height="50" rx="4"/>
-      <text class="nt" x="982" y="452">AuditLogService</text>
-      <text class="ns" x="982" y="470">SHA-256 integrity check</text>
+      <rect class="n gate" x="740" y="436" width="165" height="50" rx="4"/>
+      <text class="nt" x="822.5" y="452">MatchReviewService</text>
+      <text class="ns" x="822.5" y="470">accept / reject · reason</text>
+
+      <rect class="n gate" x="915" y="436" width="165" height="50" rx="4"/>
+      <text class="nt" x="997.5" y="452">AuditLogService</text>
+      <text class="ns" x="997.5" y="470">SHA-256 integrity check</text>
 
       <text class="note" x="40" y="524">pure helpers</text>
       <rect class="n helper" x="220" y="504" width="270" height="40" rx="4"/>
@@ -181,38 +179,19 @@ svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#ea
 
     <!-- ===== Nodes: agent graph ===== -->
     <g>
-      <rect class="n" x="160" y="646" width="130" height="48" rx="4"/>
-      <text class="nt code" x="225" y="662">prefilter</text>
-      <text class="ns" x="225" y="680">hard rules</text>
+      <rect class="n" x="460" y="642" width="300" height="48" rx="4"/>
+      <text class="nt" x="610" y="658">Coordinator Co-Pilot</text>
+      <text class="ns" x="610" y="676">multi-turn Q&amp;A · per thread_id</text>
 
-      <rect class="n" x="310" y="646" width="130" height="48" rx="4"/>
-      <text class="nt code" x="375" y="662">retrieve</text>
-      <text class="ns" x="375" y="680">SQL + pgvector</text>
-
-      <rect class="n" x="460" y="646" width="150" height="48" rx="4"/>
-      <text class="nt code" x="535" y="662">clinical_reasoning</text>
-      <text class="ns" x="535" y="680">cited clauses</text>
-
-      <rect class="n" x="630" y="646" width="130" height="48" rx="4"/>
-      <text class="nt code" x="695" y="662">rank_sites</text>
-      <text class="ns" x="695" y="680">nearest sites</text>
-
-      <polygon class="n gate" points="795,646 925,646 940,670 925,694 795,694 780,670"/>
-      <text class="nt code gate-t" x="860" y="662">human_review_gate</text>
-      <text class="ns" x="860" y="680">interrupt()</text>
-
-      <rect class="n" x="960" y="646" width="120" height="48" rx="4"/>
-      <text class="nt code" x="1020" y="662">finalize</text>
-      <text class="ns" x="1020" y="680">audit + persist</text>
-
-      <text class="note" x="160" y="718">Co-Pilot answers follow-ups on the same thread_id · POST /matches/review resumes the gate with Command(resume=…)</text>
+      <text class="note" x="160" y="708">Planned for Phase 7 (US-4.1): follow-up questions about a result, kept per thread_id.</text>
+      <text class="note" x="160" y="724">Clinician sign-off is not a graph step: POST /matches/{match_id}/reviews records it through MatchReviewService.</text>
     </g>
 
     <!-- ===== Nodes: repositories & clients ===== -->
     <g>
       <rect class="n" x="40" y="820" width="340" height="46" rx="4"/>
       <text class="nt" x="210" y="834">Domain repositories</text>
-      <text class="ns" x="210" y="852">Study · Facility · SyntheticPatient · TrialMatch</text>
+      <text class="ns" x="210" y="852">Study · Facility · Patient · Match · MatchReview</text>
 
       <rect class="n gate" x="400" y="820" width="190" height="46" rx="4"/>
       <text class="nt" x="495" y="834">AuditLogRepository</text>
@@ -231,9 +210,10 @@ svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#ea
     <g>
       <path class="n" d="M40 962V1026A105 8 0 0 0 250 1026V962z"/>
       <ellipse class="n" cx="145" cy="962" rx="105" ry="8"/>
-      <text class="nt" x="145" y="986">Relational tables</text>
-      <text class="ns" x="145" y="1004">studies · facilities · patients</text>
-      <text class="ns" x="145" y="1019">study_facilities · trial_matches</text>
+      <text class="nt" x="145" y="980">Relational tables</text>
+      <text class="ns" x="145" y="996">studies · facilities · patients</text>
+      <text class="ns" x="145" y="1009">study_facilities · trial_matches</text>
+      <text class="ns" x="145" y="1022">match_reviews</text>
 
       <path class="n" d="M262 962V1026A59 8 0 0 0 380 1026V962z"/>
       <ellipse class="n" cx="321" cy="962" rx="59" ry="8"/>
@@ -269,5 +249,5 @@ svg { --bg:#f4f6f8;--ink:#17212b;--muted:#5b6977;--group:#ffffff;--group-hdr:#ea
       <text class="ns" x="1290" y="852">GET /studies · public data</text>
     </g>
   </g>
-<g transform="translate(0 1137)"><rect class="n " x="24" y="-7" width="24" height="14" rx="2"/><text class="lg" x="56" y="0">Component</text><rect class="n helper" x="146.9" y="-7" width="24" height="14" rx="2"/><text class="lg" x="178.9" y="0">Pure function, no I/O</text><rect class="n gate" x="343.0" y="-7" width="24" height="14" rx="2"/><text class="lg" x="375.0" y="0">Compliance control: PII scrubbing, HITL gate, audit ledger</text><rect class="n ext" x="764.8" y="-7" width="24" height="14" rx="2"/><text class="lg" x="796.8" y="0">External system</text></g>
+<g transform="translate(0 1137)"><rect class="n " x="24" y="-7" width="24" height="14" rx="2"/><text class="lg" x="56" y="0">Component</text><rect class="n helper" x="146.9" y="-7" width="24" height="14" rx="2"/><text class="lg" x="178.9" y="0">Pure function, no I/O</text><rect class="n gate" x="343.0" y="-7" width="24" height="14" rx="2"/><text class="lg" x="375.0" y="0">Compliance control: PII scrubbing, clinician sign-off, audit ledger</text><rect class="n ext" x="800" y="-7" width="24" height="14" rx="2"/><text class="lg" x="832" y="0">External system</text></g>
 </svg>
