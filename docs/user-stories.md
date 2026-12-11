@@ -700,6 +700,26 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **AC11** **[Security]** The UI reaches the system only through the HTTP API: it has no database or AI provider access and uses no application code directly.
     * **AC12** Every page carries a notice that the data are synthetic and not for clinical use, and that demo identities are not authenticated.
     * **AC13** **Given** the registry holds no patients, **then** the page says so and offers no search.
+  * **Acceptance tests** (`evals/acceptance/test_us_5_2a_patient_search.py`):
+    * AC1: `test_each_result_shows_trial_verdict_missing_workup_sites_and_review_status`, `test_patient_picker_lists_every_registry_patient`, `test_chosen_number_of_trials_and_radius_are_searched_with`, `test_search_settings_start_at_the_contract_defaults`
+    * AC2: `test_search_is_audited_under_the_chosen_demo_user`, `test_search_runs_as_the_demo_coordinator_by_default`, `test_identity_comes_only_from_the_fixed_demo_user_list`
+    * AC3: `test_page_shows_each_count_of_the_search`, `test_unevaluated_trials_never_read_as_ineligible_or_no_match`
+    * AC4: `test_results_keep_the_order_the_search_returned`, `test_results_cannot_be_re_sorted`, `test_model_confidence_is_never_shown`
+    * AC5: `test_unreviewed_results_read_as_pending_clinician_review`, `test_reviewed_results_show_the_clinicians_decision`
+    * AC6: `test_site_distances_are_straight_line_and_unknown_ones_are_flagged`, `test_patient_without_a_location_gets_every_result_and_a_warning`, `test_patient_with_a_location_gets_no_location_warning`
+    * AC7: `test_failed_trial_is_marked_and_the_others_are_still_shown`
+    * AC8: `test_failed_search_shows_a_plain_message_with_the_request_id`, `test_unreachable_api_shows_a_plain_message`
+    * AC9: not observable headlessly: an `AppTest` run shows only the finished page, so the running state, the second press and the 10-minute request timeout are left to the developer's tests.
+    * AC10: `test_page_never_shows_the_patient_location`
+    * AC11: not observable through the API: it is a property of the UI's code (no imports of `app`, a database driver or the AI provider SDK), verified by the developer's guardrail test.
+    * AC12: `test_notice_is_shown_before_and_after_a_search`, `test_notice_is_shown_on_error_and_empty_pages`
+    * AC13: `test_empty_registry_says_so_and_offers_no_search`
+    * Reading: "no way to re-sort" (AC4) means the results are a static `st.table`; a `st.dataframe` lets the user sort by clicking a column header, which a headless test cannot see.
+    * Reading: the API lists only measured sites and counts the unmeasured ones per trial, so "distance unknown" (AC6) is accepted anywhere in that trial's sites cell.
+    * Reading: the page's inputs are valid by construction, so a refusal cannot be provoked through it; AC8's error path is tested with a real `500` ProblemDetails (the AI provider factory overridden to raise), which reaches the page the same way a refusal does. "Cannot be reached" is tested at page load with `AppTest.from_file` and `API_BASE_URL` set to a closed local port, because the fixture always reaches the in-process app.
+    * Reading: "Evaluated" counts stored evaluations as the API does, so a failed trial counts under "Failed" only.
+    * Reading: `workbench(overrides)` returns an `AppTest` not yet run; tests run it with `await asyncio.to_thread(at.run, timeout=…)` so the test's event loop stays free to serve the in-process app and its database session.
+    * Reading: relevance comes from the keyword embedding fake (`evals/openai_fakes.py`); trials with extra unrelated conditions rank lower, which decides which trial is "not yet evaluated".
   * **Contract:**
     * **Page.** `ui/workbench.py`, started with `streamlit run ui/workbench.py`. It reads the API's address from `API_BASE_URL` (default `http://localhost:8000`).
     * **API calls.** `GET /api/v1/patients` (every page, newest first) fills the patient picker. `POST /api/v1/eligibility/patient-searches` (US-3.4) runs the search with the chosen patient, number of trials and radius, sending `X-Actor-ID` and `X-Actor-Role` of the chosen demo user. Its request timeout is at least 10 minutes, above the longest search at the cap of 50 (about 7 minutes).
