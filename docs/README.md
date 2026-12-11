@@ -6,7 +6,7 @@ Matches patients to recruiting clinical trials and nearby hospital sites, and ma
 
 The system runs only on public **ClinicalTrials.gov v2** data and **synthetic FHIR-aligned patient profiles**. It contains no real patient data (PHI or PII).
 
-> **Status:** Phases 0–3 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. Phase 4 is in progress: CI runs every gate on each push and pull request, and `main` merges only when it passes; every AI recommendation now needs a clinician's accept or reject, with a reason. The PII scrubber is next. See [Roadmap](#roadmap).
+> **Status:** Phases 0–4 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. CI runs every gate on each push and pull request, and `main` merges only when it passes. Every AI recommendation needs a clinician's accept or reject, with a reason, and a PII scrubber removes direct identifiers from everything sent to the AI provider. Next is Phase 5: the reviewer UI, deployed to production. See [Roadmap](#roadmap).
 
 ---
 
@@ -212,7 +212,7 @@ All resource endpoints are under `/api/v1`. `/health` is not versioned.
 | Control | How it works |
 |---|---|
 | **Zero PHI** | Patients must match `SYNTH-PT-*`, and the seed schema uses `extra="forbid"`, so stray identifier fields are rejected. |
-| **PII scrubbing** *(planned, US-5.1)* | SSNs, phone numbers, emails and MRNs are redacted from free text before any LLM call. Lab values such as `eGFR 68.5` are kept. |
+| **PII scrubbing** | SSNs, phone numbers, email addresses and MRNs are replaced with labelled placeholders in everything sent to the AI provider, in any chart field and not only free text: evaluation requests and the patient and trial text embedded for search, screening and ingestion. Clinical values (labs and units such as `eGFR 68.5`, ECOG scores, dates, trial and criterion IDs) pass through unchanged (US-5.1). |
 | **No false-positive eligibility** | The verdict cap is code, not prompt: a validator forces any `VIOLATED` clause to `INELIGIBLE`, and any unknown clause or missing item to at most `POTENTIALLY_ELIGIBLE`. The model only says whether the chart shows each criterion; code decides what that means for eligibility. A clause decided without chart evidence becomes unknown, and recorded-fact hard rules always win (US-2.3, US-2.4). |
 | **Mandatory human sign-off** | Every verdict is `PENDING_REVIEW` until a physician or coordinator accepts or rejects it with a reason, wherever results appear. The review is an append-only record that never edits the AI's verdict, applies only to the evaluation the reviewer saw, and is audited as `MATCH_REVIEWED`; re-evaluation returns the match to pending. |
 | **Append-only audit ledger** | `audit_logs` stores actor, role, reason, UTC timestamp, a canonical JSON snapshot and a SHA-256 digest over all of them. The repository has no update or delete methods (a guardrail test checks this), and a database trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`. |
@@ -268,8 +268,12 @@ alembic check                 # confirms there is no drift between models and mi
 | 1 | ClinicalTrials.gov v2 client, idempotent ingest, facility MDM, catalog APIs, audit ledger and integrity API | ✅ Done |
 | 2 | Synthetic patient registry, deterministic pre-filter, structured LLM reasoning, eligibility API | ✅ Done |
 | 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening, point-of-care trial search | ✅ Done |
-| 4 | GitHub Actions CI ✅, clinician sign-off ✅, PII scrubber, multi-turn Co-Pilot (LangGraph), MCP tool server | 🔄 In progress |
-| 5 | Two-pane Streamlit UI, automated clinical evals, Docker and AWS ECS/Fargate deployment, demo video | Planned |
+| 4 | GitHub Actions CI, clinician sign-off, PII scrubber | ✅ Done |
+| 5 | Reviewer UI in production: patient search, result detail, sign-off, cohort screening, audit-trail viewer, AWS ECS/Fargate deployment (staging → production), demo data controls | Planned |
+| 6 | Automated clinical evals in CI | Planned |
+| 7 | Multi-turn Co-Pilot (LangGraph), MCP tool server | Planned |
+
+Deferred: a one-command local stack (Docker Compose) and a 90-second video walkthrough (US-5.4).
 
 The user stories and acceptance criteria are in [user-stories.md](user-stories.md). Decisions that span several stories and the open questions between them are in [cross-story-decisions.md](cross-story-decisions.md); deferred work closes the user stories. Evidence from live runs of the eligibility model is in [model-evaluations.md](model-evaluations.md).
 
@@ -289,7 +293,7 @@ clinical-trial-matcher/
 │   ├── clients/              # External API clients
 │   ├── services/             # Workflows
 │   ├── domain/               # Pure business rules (no I/O)
-│   ├── agents/               # LangGraph (Phase 4)
+│   ├── agents/               # LangGraph (Phase 7)
 │   ├── routers/              # Thin APIRouters
 │   └── data/                 # Synthetic scenario fixtures
 ├── docs/                     # README, architecture diagram, user stories, cross-story decisions, code tour, development process
