@@ -682,18 +682,40 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 *Focus: Put the matching, screening, sign-off and audit workflows that already work through the API in front of a viewer: a reviewer UI built in thin slices, one user action each, deployed live through staging to production. Moved ahead of the evals, co-pilot and MCP server on 2026-12-11 (demo-first).*
 
 * **US-5.2a: Point-of-Care Streamlit Workbench: Patient Search (`Patient -> Trials`)**
-  * **Status:** Planned · 1 open decision · **Depends on:** US-3.4. Its criteria are rewritten when it is picked up.
+  * **Status:** Refined · **Depends on:** US-3.4, US-2.1a
   * **As a** Clinical Coordinator,
   * **I want** a web UI where I pick a synthetic patient, run a trial search, and see the ranked results,
   * **So that** I can see a patient's realistic trial options at a glance, without calling the API.
   * **Acceptance Criteria:**
-    * I can choose a registry patient and search; each result shows its verdict, missing-workup count, nearest recruiting sites and review status.
-    * The page shows how many trials passed the hard rules and how many were not evaluated, never implying those are ineligible (US-3.4).
+    * **AC1** **Given** the registry holds patients, **when** I choose a patient, the number of trials to evaluate and a radius, and search, **then** each result shows its trial, verdict, missing-workup items, nearest recruiting sites and review status (US-3.4).
+    * **AC2** **[Compliance]** Every search the page runs is attributed to the demo user I chose from a fixed list, with that user's role, and is audited under that identity. There is no way to search without choosing one, or to type in a different name.
+    * **AC3** **[Safety]** The page shows how many trials passed the hard rules, how many were evaluated, how many were not yet evaluated, how many were ineligible and how many failed. Trials beyond the requested number are described as not yet evaluated, never as ineligible or as having no match.
+    * **AC4** **[Safety]** Results appear in the order the search returned them (verdict, then fewest missing-workup items, then relevance). The page offers no way to re-sort them, and never shows the model's self-reported confidence.
+    * **AC5** **[Safety]** Every result shows its review status. A result no clinician has reviewed reads as pending clinician review, and no result is presented as approved for referral unless it has been accepted.
+    * **AC6** **[Safety]** Distances are labelled as straight-line miles. A site whose distance is unknown is shown and flagged. **Given** the patient has no recorded location, **then** every result is still shown and the page says the patient's location is unknown (US-3.2, D-2).
+    * **AC7** **Given** one trial's evaluation fails, **then** that trial is shown as failed and the other results are still shown.
+    * **AC8** **Given** the search is refused or the service fails or cannot be reached, **then** the page shows a plain message, with the request ID when there is one, and never the raw response body or a stack trace.
+    * **AC9** **Given** a search is running, **then** the page shows that it is running and waits for it up to the longest search the API allows, without timing out; pressing search again does not start a second search.
+    * **AC10** **[Privacy]** The page never shows the patient's location.
+    * **AC11** **[Security]** The UI reaches the system only through the HTTP API: it has no database or AI provider access and uses no application code directly.
+    * **AC12** Every page carries a notice that the data are synthetic and not for clinical use, and that demo identities are not authenticated.
+    * **AC13** **Given** the registry holds no patients, **then** the page says so and offers no search.
+  * **Contract:**
+    * **Page.** `ui/workbench.py`, started with `streamlit run ui/workbench.py`. It reads the API's address from `API_BASE_URL` (default `http://localhost:8000`).
+    * **API calls.** `GET /api/v1/patients` (every page, newest first) fills the patient picker. `POST /api/v1/eligibility/patient-searches` (US-3.4) runs the search with the chosen patient, number of trials and radius, sending `X-Actor-ID` and `X-Actor-Role` of the chosen demo user. Its request timeout is at least 10 minutes, above the longest search at the cap of 50 (about 7 minutes).
+    * **Demo users.** `demo-coordinator` (`COORDINATOR`, shown as "Demo Coordinator") and `demo-physician` (`PHYSICIAN`, shown as "Demo Physician"); the coordinator is selected first.
+    * **Widgets** (Streamlit keys): `actor` (select box of the demo users), `patient` (select box of patient IDs), `max_trials` (number input, default 10, 1–50), `radius_miles` (number input, default the API's default radius), `search` (button, disabled while a search runs and when the registry is empty).
+    * **Counts.** Metrics labelled "Passed hard rules", "Evaluated", "Not yet evaluated", "Ineligible (not listed)" and "Failed". The page never uses the word "ineligible" except for the count of ineligible verdicts.
+    * **Results.** One table, rows in the API's order, columns: "NCT ID", "Title", "Verdict", "Missing workup", "Nearest recruiting sites (straight-line miles)", "Review status". A site without a distance reads "distance unknown". Review status reads "Pending clinician review", "Accepted by clinician" or "Rejected by clinician". Failed trials are listed below the table by NCT ID, each marked "evaluation failed".
+    * **Messages.** Patient without a location: a warning containing "Patient location unknown". Errors: an error message carrying the ProblemDetails `title` and `detail` and "Request ID: <request_id>"; an unreachable API: "The matching service could not be reached." Empty registry: "No patients in the registry." Notice on every page: "Synthetic data only, not for clinical use. Demo identities are not authenticated."
+    * **Test seam.** A `workbench` fixture factory in `evals/conftest.py`, provided by the developer in this story, returns a Streamlit `AppTest` of `ui/workbench.py` whose API calls reach the in-process app on the test database. It takes the same overrides as `api_client`, so `fake_openai_provider(...)` works unchanged.
   * **Decisions** (2026-12-11):
     * **No co-pilot chat pane in this story.** It needs the co-pilot (US-4.1), which now comes after the demo; US-4.1 adds the pane to this workbench.
     * **Split into thin slices.** Result detail (US-5.2c), sign-off (US-5.2d) and the demo data controls (US-5.2f, which take over ingestion and editable patient presets) were split out; this story keeps the shell and the search.
-  * **Open Decisions:**
-    1. **Who the UI acts as.** Every clinical call needs `X-Actor-ID` and a role, and there is no real authentication yet, so once the UI is in production anyone who reaches it could act, and sign off, under any name. *Proposed:* choose from a fixed list of synthetic demo users, and state the limitation on screen; real authentication stays out of scope.
+    * **The UI acts as one of a fixed list of synthetic demo users**, with the limitation stated on screen. Free-text names were rejected because anyone could write a real person's name into the audit ledger; a single hard-coded coordinator, because sign-off (US-5.2d) needs a physician. Real authentication is deferred ([Deferred Work](#deferred-work)).
+    * **Acceptance tests drive the page headlessly against the real API in-process**, with the fake AI provider. A faked API was rejected because it can drift from the real responses unnoticed; a real browser, because it is slow and heavy in CI. The developer provides the `workbench` fixture, so the tester's tests fail on the missing page or fixture until this story is built.
+    * **Only the number of trials and the radius are exposed.** The recruiting-only filter and paging stay out of this thin slice.
+    * **The UI waits for the longest search the API allows** rather than setting a lower cap of its own: the cap is the API's to set (D-13).
 
 * **US-5.2c: Result Detail With Cited Reasoning**
   * **Status:** Planned · **Depends on:** US-5.2a, US-2.4 · split out of US-5.2a (2026-12-11). Its criteria are rewritten when it is picked up.
@@ -831,3 +853,4 @@ Work postponed on purpose, each item with the trigger to revisit it and the stor
 | One-command local demo stack, demo-data step and 90-second video (US-5.4) | Someone needs to run the product without cloud access, or a recorded walkthrough is wanted | US-5.4, US-5.3b |
 | Physician co-signature of a coordinator's acceptance | Real authentication replaces the actor headers, or a clinical reviewer asks for it | US-4.2 |
 | A clinician overriding the AI verdict, as its own story with its own safety rules | Reviewers need to record a different verdict, not only disagree | US-4.2 |
+| Real authentication in place of the UI's fixed demo users and the actor headers | Before any non-synthetic data, or before the production UI is opened beyond invited viewers | US-5.2a, US-4.2 |
