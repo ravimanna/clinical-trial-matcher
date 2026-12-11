@@ -323,6 +323,61 @@ def test_layer_guardrail_flags_upward_and_sideways_imports(tmp_path: Path) -> No
     ]
 
 
+# The reviewer UI reaches the system only through the HTTP API (US-5.2a AC11): never the
+# application code, the database or the AI provider, so it holds no credentials and cannot skip
+# the API's audit, PII scrubbing or validation.
+UI_FORBIDDEN_IMPORTS = (
+    "app",
+    "sqlalchemy",
+    "asyncpg",
+    "psycopg",
+    "psycopg2",
+    "pgvector",
+    "alembic",
+    "openai",
+    "anthropic",
+    "langchain",
+    "langchain_openai",
+    "langgraph",
+)
+
+
+def find_ui_boundary_violations(ui_root: Path) -> list[str]:
+    """Return `file -> module` for every UI import that bypasses the HTTP API."""
+    violations: list[str] = []
+    for path in sorted(ui_root.rglob("*.py")):
+        for module in _imported_modules(path.read_text()):
+            top = module.split(".", 1)[0]
+            if top in UI_FORBIDDEN_IMPORTS:
+                violations.append(f"{path.relative_to(ui_root.parent)} -> {module}")
+    return violations
+
+
+def test_ui_reaches_the_system_only_through_the_http_api() -> None:
+    assert (PROJECT_ROOT / "ui" / "workbench.py").is_file()  # the scan must have files to scan
+
+    violations = find_ui_boundary_violations(PROJECT_ROOT / "ui")
+
+    assert not violations, f"UI bypasses the HTTP API: {violations}"
+
+
+def test_ui_boundary_guardrail_flags_app_database_and_ai_imports(tmp_path: Path) -> None:
+    ui_root = tmp_path / "ui"
+    ui_root.mkdir()
+    (ui_root / "bad.py").write_text(
+        "from app.services.x import Service\nimport sqlalchemy.orm\nfrom openai import OpenAI\n"
+    )
+    (ui_root / "good.py").write_text(
+        "import httpx\nimport streamlit as st\nimport matching_api\nimport apple_pie\n"
+    )
+
+    assert find_ui_boundary_violations(ui_root) == [
+        "ui/bad.py -> app.services.x",
+        "ui/bad.py -> sqlalchemy.orm",
+        "ui/bad.py -> openai",
+    ]
+
+
 # --- 6. Logging extras ------------------------------------------------------------------------
 
 RESERVED_LOG_RECORD_KEYS = frozenset(
