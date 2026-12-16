@@ -550,6 +550,8 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 
 **Order of the remaining work (2026-12-11, demo-first):** US-5.2a → US-5.2c → US-5.2d → US-5.2b → US-5.2e → US-5.3b → US-5.2f (Phase 5), then US-5.3a (Phase 6), then US-4.1 → US-4.3 (Phase 7); US-5.4 is deferred. Every workflow a demo needs (patient search, cohort screening, sign-off, the audit trail) already works through the API; the UI, deployed to production, puts it in front of people before the evals, co-pilot and MCP work. To make that possible, the co-pilot chat pane moved from US-5.2a to US-4.1, the local stack and demo video were split out of US-5.3b into US-5.4 and deferred, and US-5.3b now builds the Docker image itself. The two UI stories were split into thin slices, one user action each over an API that already exists, and an audit-trail viewer (US-5.2e) was added; every slice except the demo data controls (US-5.2f) ships before production.
 
+**Order of the remaining work (2026-12-16, evals split):** US-5.2c → US-5.2d → US-5.2b → US-5.2e → US-5.3a → US-5.3b → US-5.2f (Phase 5), then US-6.1 → US-6.2 (Phase 6), then US-4.1 → US-4.3 (Phase 7); US-5.4 stays deferred. US-5.3a (Automated Clinical Evals) was split into three measurable stories: citation fidelity keeps the ID US-5.3a and moves into Phase 5, after the UI slices and before production (US-5.3b), because it is a safety rule that needs no model call or dataset; the verdict accuracy benchmark (US-6.1) and retrieval recall (US-6.2) stay in Phase 6. US-5.2a was already implemented.
+
 * **US-4.0: Every Change Is Checked on a Clean Machine Before It Merges**
   * **Status:** Implemented · **Enabler** · split out of US-5.3a (2026-12-08)
   * **As a** Platform Engineer,
@@ -679,7 +681,7 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 ---
 
 ## Phase 5: Demo: Reviewer UI in Production
-*Focus: Put the matching, screening, sign-off and audit workflows that already work through the API in front of a viewer: a reviewer UI built in thin slices, one user action each, deployed live through staging to production. Moved ahead of the evals, co-pilot and MCP server on 2026-12-11 (demo-first).*
+*Focus: Put the matching, screening, sign-off and audit workflows that already work through the API in front of a viewer: a reviewer UI built in thin slices, one user action each, deployed live through staging to production. Moved ahead of the evals, co-pilot and MCP server on 2026-12-11 (demo-first). The citation-fidelity check (US-5.3a) joined this phase on 2026-12-16, after the UI slices and before production.*
 
 * **US-5.2a: Point-of-Care Streamlit Workbench: Patient Search (`Patient -> Trials`)**
   * **Status:** Implemented · **Depends on:** US-3.4, US-2.1a
@@ -788,6 +790,19 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
   * **Decisions** (2026-12-11):
     * **Added for the demo.** The tamper-evident ledger is much of what sets the product apart, and neither UI story showed it.
 
+* **US-5.3a: Every Quoted Chart Evidence Is Found in the Chart (Citation Fidelity)**
+  * **Status:** Planned · **Depends on:** US-2.3, US-4.0, US-5.2c (to show the reason in the result detail) · split out of the original US-5.3a, Automated Clinical Evals, which kept this ID (2026-12-16). Its criteria are rewritten when it is picked up.
+  * **As a** Treating Physician,
+  * **I want** every piece of chart evidence quoted in a criterion's reasoning to be checked against the chart that was evaluated,
+  * **So that** no verdict rests on a quote the chart does not contain.
+  * **Acceptance Criteria:**
+    * **[Safety]** **Given** a criterion's quoted chart evidence that does not appear in the chart exactly as it was evaluated, **then** the criterion is treated as unable to be judged, so the verdict cap applies, and the result names the criterion whose quote was not found. The statement that nothing relevant is documented is not a quote and is exempt.
+    * The check needs no AI call, so it runs on every change in CI.
+  * **Decisions** (2026-12-16):
+    * **An unfound quote makes the criterion unknown, not only flagged.** It is treated the same way as a criterion with no chart evidence ([E-1](model-evaluations.md#e-1-a-violation-with-no-evidence-her2-first-live-run), D-2): an unsupported quote can neither clear a criterion nor rule a patient out. Flagging only was rejected because a made-up quote could still support an Eligible or Ineligible verdict.
+    * **Split out of Automated Clinical Evals; this story keeps the ID.** References to the "citation-fidelity eval (US-5.3a)" (US-2.3, [Deferred Work](#deferred-work)) still point here. Earlier notes that "the US-5.3a evals must also run whole trials" (US-2.3, [E-6](model-evaluations.md#e-6-the-known-hard-set)) now mean the verdict accuracy benchmark (US-6.1).
+    * **Ordered after the UI slices (US-5.2e) and before production (US-5.3b).** The UI reaches the demo sooner, and the rule is still in place before anyone outside the team sees a verdict. Ordering it first was considered, so the result detail (US-5.2c) could be built showing it; as it lands after US-5.2c, showing the reason a quote was not found in the result detail is part of this story if US-5.2c does not already show a result's flags.
+
 * **US-5.3b: AWS Deployment, Staging and Production**
   * **Status:** Planned · **Depends on:** US-5.2a, US-5.2c, US-5.2d, US-5.2b, US-5.2e · the local stack and demo video split out into US-5.4 (2026-12-11). Its criteria are rewritten when it is picked up.
   * **As a** Hiring Manager or Stakeholder,
@@ -799,6 +814,8 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
     * **Production comes before the clinical evals (US-5.3a), which follow immediately.** Production serves synthetic data only, every verdict still needs clinician sign-off (US-4.2), and the CI gates (US-4.0) still guard every merge, so the evals arriving one story later is a small risk.
     * **This story builds the Docker image**, which US-5.4, now deferred, was going to provide.
     * **Staging and production data are loaded through the API**, so this story does not wait for the demo data controls (US-5.2f).
+  * **Decisions** (2026-12-16):
+    * **The citation-fidelity check (US-5.3a) now ships before production;** the verdict accuracy benchmark (US-6.1) and retrieval recall (US-6.2) follow it. The CI check that the Docker image builds moved to US-6.1, the first of them to reach CI after this story.
 
 * **US-5.2f: Demo Data Controls**
   * **Status:** Planned · **Depends on:** US-1.2, US-2.1a, US-2.1b, US-5.2a · split out of US-5.2a (2026-12-11). Its criteria are rewritten when it is picked up.
@@ -813,16 +830,43 @@ In clinical AI, *how* a rule is enforced is part of the requirement, so every st
 ---
 
 ## Phase 6: Automated Clinical Evals
-*Focus: Clinical-accuracy and citation evals in CI, guarding the deployed product. CI moved to US-4.0 and the PII scrubber (US-5.1) to Phase 4 (2026-12-08); the deployment moved to Phase 5 (2026-12-11).*
+*Focus: Measure the clinical accuracy of the verdicts and the recall of the retrieval against an annotated set, with thresholds in CI, guarding the deployed product. CI moved to US-4.0 and the PII scrubber (US-5.1) to Phase 4 (2026-12-08); the deployment moved to Phase 5 (2026-12-11). Automated Clinical Evals (US-5.3a) was split on 2026-12-16: citation fidelity kept US-5.3a and moved to Phase 5; the benchmark and retrieval recall became US-6.1 and US-6.2.*
 
-* **US-5.3a: Automated Clinical Evals**
-  * **Status:** Planned · **Depends on:** US-4.0 (CI, split out of this story on 2026-12-08), US-5.3b (the `Dockerfile`)
-  * **As an** AI Engineering Lead,
-  * **I want** automated clinical accuracy and citation evals that run in CI alongside the gates from US-4.0, plus a check that the Docker image from US-5.3b builds,
-  * **So that** regressions in the model's clinical reasoning are caught automatically before they are deployed.
+* **US-6.1: Verdict Accuracy Benchmark**
+  * **Status:** Planned · **Enabler** · **Depends on:** US-2.3, US-4.0, US-5.3b (the `Dockerfile`) · split out of US-5.3a (2026-12-16). Its criteria are rewritten when it is picked up.
+  * **As a** Platform Engineer,
+  * **I want** the per-criterion answers and the trial-level verdicts scored against an annotated set, with a threshold that fails the build, plus a check that the Docker image from US-5.3b builds,
+  * **So that** regressions in the model's clinical reasoning are caught before they are deployed, and our accuracy can be compared with published results.
   * **Acceptance Criteria:**
-    * The CI pipeline from US-4.0 also runs the clinical accuracy and citation evals, and verifies the `docker build` of the `Dockerfile` from US-5.3b.
-  * **Notes:** The clinical accuracy evals start from the known-hard set in US-2.3 (Decisions, 2026-12-07; `KNOWN_HARD_CASES`). Whole-trial cases replay a live screening from a fixture (`evals/data/whole_trial_*.json`, `test_whole_trial_known_hard_case`), because some misreadings appear only when the model sees a trial's full criteria and title. Live model calls stay out of the per-push run unless a key and budget are provided for CI.
+    * The benchmark reports criterion accuracy, a table of our verdicts against the correct verdicts (a confusion matrix), and the share of Potentially Eligible verdicts; it fails below the agreed threshold.
+    * The benchmark includes whole trials, not only single criteria, because some misreadings appear only among a full trial's criteria ([E-6](model-evaluations.md#e-6-the-known-hard-set)).
+    * The known-hard set ([E-6](model-evaluations.md#e-6-the-known-hard-set)) keeps running as a regression list beside the benchmark.
+    * Live model calls run only when CI has an API key and a budget; otherwise the benchmark is skipped and says so.
+    * CI verifies the `docker build` of the `Dockerfile` from US-5.3b.
+  * **Open Decisions:**
+    1. **Dataset and licence.** *Proposed:* TrialGPT's public patient cohorts and criterion-level annotations ([README](README.md#inspired-by-nih-trialgpt)), so our numbers can be compared with theirs, if their licence allows use and redistribution of derived fixtures.
+    2. **Label mapping.** How TrialGPT's criterion labels map to our YES / NO / UNKNOWN answers, and its trial-level labels to our verdicts. *Proposed:* settle a written mapping table before scoring.
+    3. **Free-text patients vs structured charts.** The cohorts describe patients in free text, while the reasoner reads structured synthetic charts and sends no free text to the AI provider (D-8, US-5.1). *Proposed:* decide between converting each case to a structured chart (reviewed, stored as a fixture) and adding a free-text path behind the PII scrubber.
+    4. **Threshold and budget.** The accuracy threshold that fails the build, and the CI budget per run.
+  * **Decisions** (2026-12-16):
+    * **Split out of US-5.3a** to make the accuracy eval measurable on its own. It also inherits the Docker build check, as the first eval story to reach CI after US-5.3b.
+    * **The known-hard set stays a regression list, not the benchmark.** It was built from our own misreadings, so it says whether a known error is back, not how accurate the model is.
+  * **Notes:** The whole-trial known-hard cases already replay a live screening from a fixture (`evals/data/whole_trial_*.json`, `test_whole_trial_known_hard_case`), carried over from the original US-5.3a.
+
+* **US-6.2: Retrieval Recall**
+  * **Status:** Planned · **Enabler** · **Depends on:** US-3.1, US-6.1 (the cohorts and their labels) · split out of US-5.3a (2026-12-16). Its criteria are rewritten when it is picked up.
+  * **As a** Platform Engineer,
+  * **I want** to measure what share of a patient's relevant trials appear in the top K results of the trial ranking (recall@K), with a threshold,
+  * **So that** a change to retrieval cannot quietly drop the trials a patient should see.
+  * **Acceptance Criteria:**
+    * The eval reports recall@K over the same cohorts' relevant-trial labels as US-6.1, and fails below the agreed threshold.
+    * Embedding calls run only when CI has an API key and a budget; otherwise the eval is skipped and says so.
+  * **Open Decisions:**
+    1. **K and threshold.** *Proposed:* report several values of K and gate on one.
+    2. **Which trials are searched.** The labelled trials must be in the local catalog, but ClinicalTrials.gov serves their current versions, not the ones that were labelled, and many are no longer recruiting. *Proposed:* ingest the labelled trials and the cohort's candidate pool into the eval's own catalog, and measure ranking with the recruiting filter off.
+    3. **Free-text patients vs structured charts**, as in US-6.1.
+  * **Decisions** (2026-12-16):
+    * **Split out of US-5.3a.** Retrieval is measured apart from the verdicts, so a drop can be traced to the ranking or to the reasoning.
 
 ---
 
@@ -871,7 +915,7 @@ Work postponed on purpose, each item with the trigger to revisit it and the stor
 | Deferred | Revisit when | Recorded in |
 |---|---|---|
 | Hash-chaining ledger entries, so deletions are detectable | Before any real regulated use | US-1.5 |
-| Checking that quoted evidence exists in the chart | Citation-fidelity eval in US-5.3a | US-2.3 |
+| Checking that quoted evidence exists in the chart | Citation fidelity (US-5.3a), before production (2026-12-16) | US-2.3 |
 | PII scrubber in front of the AI provider | Before free-text notes enter the chart (US-5.1) | US-2.3 |
 | Redacting names, street addresses and dates of birth (needs a named-entity model, not patterns) | Before real charts or free-text notes are used | US-5.1 |
 | Redacting SSNs and phone numbers written as bare digit runs (`123456789`) | A named-entity model is adopted, or such a number is seen in a chart | US-5.1 |
