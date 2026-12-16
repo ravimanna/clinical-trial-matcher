@@ -6,7 +6,7 @@ Matches patients to recruiting clinical trials and nearby hospital sites, and ma
 
 The system runs only on public **ClinicalTrials.gov v2** data and **synthetic FHIR-aligned patient profiles**. It contains no real patient data (PHI or PII).
 
-> **Status:** Phases 0–4 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. CI runs every gate on each push and pull request, and `main` merges only when it passes. Every AI recommendation needs a clinician's accept or reject, with a reason, and a PII scrubber removes direct identifiers from everything sent to the AI provider. Next is Phase 5: the reviewer UI, deployed to production. See [Roadmap](#roadmap).
+> **Status:** Phases 0–4 are complete: trial ingestion and the audit ledger, the synthetic patient registry, clause-level AI eligibility reasoning, ranked retrieval, site distance, cohort screening and patient search. CI runs every gate on each push and pull request, and `main` merges only when it passes. Every AI recommendation needs a clinician's accept or reject, with a reason, and a PII scrubber removes direct identifiers from everything sent to the AI provider. Phase 5, the reviewer UI deployed to production, is in progress: the workbench patient search page runs locally (US-5.2a); production deployment is still to come. See [Roadmap](#roadmap).
 
 ---
 
@@ -60,6 +60,17 @@ routers → services → {repositories, clients, domain} → {models, schemas, c
 
 New to the codebase? The [code tour](code-tour.md) follows one eligibility evaluation through every layer. Engineering rules for contributors are in [CLAUDE.md](../CLAUDE.md).
 
+### Inspired by NIH TrialGPT
+
+The design builds on [TrialGPT](https://www.nature.com/articles/s41467-024-53081-z) (Jin et al., NIH/NLM, *Nature Communications* 2024), which showed that an LLM can judge eligibility criterion by criterion with explanations, close to expert accuracy. TrialGPT is a research framework that leaves the eligibility decisions and trial scoring to the LLM. This project keeps the criterion-level idea and moves the decisions an LLM can get wrong into code:
+
+| Stage | TrialGPT | This project |
+|---|---|---|
+| Find candidate trials | LLM-generated keywords and hybrid retrieval | Deterministic SQL and Python hard filters (status, age, sex), then pgvector ranking |
+| Judge each criterion | LLM labels each criterion (for example, included, not included or not enough information) with an explanation | LLM reports only whether the chart shows the criterion, citing the chart; code applies inclusion or exclusion direction |
+| Trial-level verdict | Criterion labels combined into a ranking score, by simple aggregation and LLM scoring | Code caps the verdict (`VIOLATED` → `INELIGIBLE`, unknown → at most `POTENTIALLY_ELIGIBLE`), then a clinician signs off |
+| Beyond matching | — | Nearest recruiting sites, trial → patient cohort screening, PII scrubbing and an append-only audit ledger |
+
 ---
 
 ## Tech stack
@@ -70,7 +81,7 @@ New to the codebase? The [code tour](code-tour.md) follows one eligibility evalu
 - **OpenAI**: `gpt-4o` structured outputs for clause-level reasoning, `text-embedding-3-small` for ranking
 - **LangGraph** with `AsyncPostgresSaver` for the multi-turn Co-Pilot (planned)
 - **FastMCP** to expose trial search as MCP tools (planned)
-- **Streamlit** reviewer UI (planned)
+- **Streamlit** reviewer UI
 - **pytest**, **ruff**, **pyright**
 
 ---
@@ -165,6 +176,16 @@ Load US zip-code centres from the Census, so site distances are measured from zi
 curl -X POST localhost:8000/api/v1/reference-data/zip-centroids/refresh \
   -H 'Content-Type: application/json' -d '{}'
 ```
+
+### 6. Run the workbench
+
+With the API running, start the Streamlit reviewer UI (installed by the `ui` extra):
+
+```bash
+streamlit run ui/workbench.py
+```
+
+It calls the API at `API_BASE_URL` (default `http://localhost:8000`). Pick a registry patient and run a trial search to see the ranked results. Patient search needs `OPENAI_API_KEY` set in the API's `.env` (step 2).
 
 ---
 
@@ -269,7 +290,7 @@ alembic check                 # confirms there is no drift between models and mi
 | 2 | Synthetic patient registry, deterministic pre-filter, structured LLM reasoning, eligibility API | ✅ Done |
 | 3 | Two-stage hybrid retrieval (SQL + pgvector), Haversine site ranking, reverse cohort screening, point-of-care trial search | ✅ Done |
 | 4 | GitHub Actions CI, clinician sign-off, PII scrubber | ✅ Done |
-| 5 | Reviewer UI in production: patient search, result detail, sign-off, cohort screening, audit-trail viewer, AWS ECS/Fargate deployment (staging → production), demo data controls | Planned |
+| 5 | Reviewer UI in production: patient search, result detail, sign-off, cohort screening, audit-trail viewer, AWS ECS/Fargate deployment (staging → production), demo data controls | 🚧 In progress (patient search runs locally, US-5.2a; not yet deployed) |
 | 6 | Automated clinical evals in CI | Planned |
 | 7 | Multi-turn Co-Pilot (LangGraph), MCP tool server | Planned |
 
